@@ -7,22 +7,79 @@
 #include <cstdlib>
 #include <cstring>
 
+#if !defined(_WIN32)
+#include <time.h>
+#endif
+
 namespace PerfStats {
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
 constexpr size_t kWindow = 240;
+constexpr size_t kWaitKinds = static_cast<size_t>(Wait::Count);
+constexpr const char* kWaitNames[kWaitKinds] = {"other", "vi", "gx-sync", "gx-ring", "gx-mark", "ax", "window"};
 
+// Waits of the game thread (the thread that presents frames) since the last presented frame.
 thread_local Clock::duration t_wait{};
+thread_local std::array<Clock::duration, kWaitKinds> t_waitWall{};
+thread_local std::array<std::chrono::nanoseconds, kWaitKinds> t_waitCpu{};
 
 struct FrameWindow {
     Clock::time_point last{};
+    std::chrono::nanoseconds lastCpu{};
     std::array<double, kWindow> busyMs{};
     size_t count = 0;
+    // MKW_PERF_STATS=2
+    std::array<double, kWindow> wallMs{};
+    std::array<double, kWindow> cpuMs{};
+    std::array<double, kWindow> unaccountedMs{};
+    // Wall time inside each kind of wait without the CPU (blocked, or preempted while spinning).
+    std::array<double, kWaitKinds> blockedMs{};  // sums over the window
+    double spinMs = 0;                            // CPU time spent inside waits, summed
 };
 
 FrameWindow g_window;
+
+double Ms(Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }
+
+double Percentile(std::array<double, kWindow> values, size_t numerator) {
+    std::sort(values.begin(), values.end());
+    return values[std::min(kWindow - 1, kWindow * numerator / 100)];
+}
+
+double Average(const std::array<double, kWindow>& values) {
+    double sum = 0;
+    for (const double v : values) {
+        sum += v;
+    }
+    return sum / kWindow;
+}
+
+void ReportDetailed() {
+    size_t over30 = 0;
+    size_t over40 = 0;
+    for (const double ms : g_window.wallMs) {
+        over30 += ms > 33.334 ? 1 : 0;
+        over40 += ms > 25.0 ? 1 : 0;
+    }
+    RT_LOGF("perf", "frame ms over %zu frames: median %.2f p95 %.2f max %.2f; over 33.3 ms %.1f%%, over 25 ms %.1f%%\n",
+            kWindow, Percentile(g_window.wallMs, 50), Percentile(g_window.wallMs, 95),
+            Percentile(g_window.wallMs, 100), 100.0 * over30 / kWindow, 100.0 * over40 / kWindow);
+    char blocked[256];
+    size_t used = 0;
+    for (size_t i = 0; i < kWaitKinds && used < sizeof(blocked); ++i) {
+        used += static_cast<size_t>(std::snprintf(blocked + used, sizeof(blocked) - used, " %s %.2f", kWaitNames[i],
+                                                  g_window.blockedMs[i] / kWindow));
+    }
+    blocked[std::min(used, sizeof(blocked) - 1)] = '\0';
+    RT_LOGF("perf", "game thread ms/frame (avg): wall %.2f = cpu %.2f (spinning in waits %.2f) + off-cpu in waits:%s"
+                    " + unaccounted %.2f (p95 %.2f)\n",
+            Average(g_window.wallMs), Average(g_window.cpuMs), g_window.spinMs / kWindow, blocked,
+            Average(g_window.unaccountedMs), Percentile(g_window.unaccountedMs, 95));
+    g_window.blockedMs = {};
+    g_window.spinMs = 0;
+}
 
 } // namespace
 
@@ -34,23 +91,73 @@ bool Enabled() noexcept {
     return enabled;
 }
 
-void AddWait(Clock::duration wait) noexcept { t_wait += wait; }
+bool Detailed() noexcept {
+    static const bool detailed = [] {
+#if defined(_WIN32)
+        return false;  // no thread CPU clock here (ThreadCpuNow)
+#else
+        const char* value = std::getenv("MKW_PERF_STATS");
+        return value != nullptr && std::strcmp(value, "2") == 0;
+#endif
+    }();
+    return detailed;
+}
+
+std::chrono::nanoseconds ThreadCpuNow() noexcept {
+#if !defined(_WIN32)
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
+        return std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+    }
+#endif
+    return {};
+}
+
+void AddWait(Clock::duration wait, Wait kind, std::chrono::nanoseconds cpu) noexcept {
+    t_wait += wait;
+    const size_t index = static_cast<size_t>(kind) < kWaitKinds ? static_cast<size_t>(kind) : 0;
+    t_waitWall[index] += wait;
+    t_waitCpu[index] += cpu;
+}
 
 void OnFramePresented() noexcept {
     if (!Enabled()) {
         return;
     }
     const auto now = Clock::now();
+    const auto cpuNow = Detailed() ? ThreadCpuNow() : std::chrono::nanoseconds{};
     const Clock::duration wait = t_wait;
+    const auto waitWall = t_waitWall;
+    const auto waitCpu = t_waitCpu;
     t_wait = {};
+    t_waitWall = {};
+    t_waitCpu = {};
     if (g_window.last == Clock::time_point{}) {
         g_window.last = now;
+        g_window.lastCpu = cpuNow;
         return;
     }
-    const auto busy = (now - g_window.last) - wait;
+    const auto wall = now - g_window.last;
+    const auto busy = wall - wait;
     g_window.last = now;
-    g_window.busyMs[g_window.count++] = std::chrono::duration<double, std::milli>(busy).count();
-    if (g_window.count < kWindow) {
+    g_window.busyMs[g_window.count] = Ms(busy);
+    if (Detailed()) {
+        const double cpuMs = std::chrono::duration<double, std::milli>(cpuNow - g_window.lastCpu).count();
+        g_window.lastCpu = cpuNow;
+        double blockedTotal = 0;
+        for (size_t i = 0; i < kWaitKinds; ++i) {
+            const double waitMs = Ms(waitWall[i]);
+            const double spinMs = std::chrono::duration<double, std::milli>(waitCpu[i]).count();
+            const double blockedMs = std::max(0.0, waitMs - spinMs);
+            g_window.blockedMs[i] += blockedMs;
+            g_window.spinMs += spinMs;
+            blockedTotal += blockedMs;
+        }
+        g_window.wallMs[g_window.count] = Ms(wall);
+        g_window.cpuMs[g_window.count] = cpuMs;
+        g_window.unaccountedMs[g_window.count] = Ms(wall) - cpuMs - blockedTotal;
+    }
+    if (++g_window.count < kWindow) {
         return;
     }
     std::array<double, kWindow> sorted = g_window.busyMs;
@@ -61,6 +168,9 @@ void OnFramePresented() noexcept {
     }
     RT_LOGF("perf", "busy ms/frame over %zu frames: avg %.3f median %.3f p95 %.3f max %.3f\n", kWindow,
             sum / kWindow, sorted[kWindow / 2], sorted[kWindow * 95 / 100], sorted[kWindow - 1]);
+    if (Detailed()) {
+        ReportDetailed();
+    }
     g_window.count = 0;
 }
 

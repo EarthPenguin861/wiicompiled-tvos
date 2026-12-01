@@ -151,7 +151,7 @@ inline bool BeginAuroraFrame() {
         }
         bool begun = false;
         {
-            PerfStats::WaitScope wait;
+            PerfStats::WaitScope wait{PerfStats::Wait::Window};
             begun = aurora_begin_frame_window();
         }
         if (!begun) {

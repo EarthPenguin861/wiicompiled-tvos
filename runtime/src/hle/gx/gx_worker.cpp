@@ -113,20 +113,20 @@ void Publish() {
     }
 }
 
-void WaitForTail(uint64_t minTail, bool service) {
+void WaitForTail(uint64_t minTail, bool service, PerfStats::Wait kind) {
     if (g_tail.load(std::memory_order_acquire) >= minTail) {
         return;
     }
     Publish();
     {
-        PerfStats::WaitScope wait;
+        PerfStats::WaitScope wait{kind};
         for (int spin = 0; spin < 256 && g_tail.load(std::memory_order_acquire) < minTail; ++spin) {
             CpuRelax();
         }
     }
     while (g_tail.load(std::memory_order_acquire) < minTail) {
         {
-            PerfStats::WaitScope wait;
+            PerfStats::WaitScope wait{kind};
             std::unique_lock lock{g_tailMutex};
             g_waitTarget.store(g_wakeEachRecord ? 0 : minTail, std::memory_order_seq_cst);
             if (g_tail.load(std::memory_order_seq_cst) < minTail) {
@@ -151,7 +151,7 @@ void WaitForSpace(size_t bytes) {
         }
         g_tailSeen = g_tail.load(std::memory_order_acquire);
         if (g_tailSeen < minTail) {
-            WaitForTail(minTail, false);
+            WaitForTail(minTail, false, PerfStats::Wait::GxRingFull);
         }
     }
 }
@@ -348,7 +348,7 @@ void Sync() {
         if (detail::g_fifoPending) {
             detail::FlushFifo();
         }
-        WaitForTail(g_write, true);
+        WaitForTail(g_write, true, PerfStats::Wait::GxSync);
     } while (detail::g_fifoPending || g_tail.load(std::memory_order_acquire) != g_write);
 }
 
@@ -385,7 +385,7 @@ void WaitForMarkedFrameEnd() {
     if (!Active() || detail::t_onWorker || g_tail.load(std::memory_order_acquire) >= g_frameEndMark) {
         return;
     }
-    WaitForTail(g_frameEndMark, true);
+    WaitForTail(g_frameEndMark, true, PerfStats::Wait::GxFrameMark);
 }
 
 void SetWaitCallback(void (*callback)()) { g_waitCallback = callback; }
