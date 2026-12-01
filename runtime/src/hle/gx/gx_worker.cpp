@@ -210,8 +210,13 @@ void WorkerMain() {
         qosName != nullptr && std::strcmp(qosName, "initiated") == 0 ? QOS_CLASS_USER_INITIATED
                                                                      : QOS_CLASS_USER_INTERACTIVE,
         0);
-    // MKW_GX_WORKER_PRIO=<15..47>[rr] replaces the class with an explicit priority, for benchmarking.
-    ThreadPriority::ApplyToCurrentThread("GX worker", "MKW_GX_WORKER_PRIO", "");
+    // MKW_GX_WORKER_PRIO=<15..47>[rr] replaces the class with an explicit priority ("off" keeps the
+    // class). On tvOS the default is 45: just below the game thread (47), so on a 2-core Apple TV
+    // HD the worker preempts the game thread less often. Measured there (build 59, CPU races):
+    // 1P 31-33 -> 30 ms/frame, 2P 37.5 -> 35.7 ms/frame; 43 measured the same as 45.
+    // An explicit MKW_GX_WORKER_QOS keeps that class unless MKW_GX_WORKER_PRIO is also set.
+    ThreadPriority::ApplyToCurrentThread("GX worker", "MKW_GX_WORKER_PRIO",
+                                         MKW_HOST_TVOS && qosName == nullptr ? "45" : "");
 #endif
     uint64_t tail = g_tail.load(std::memory_order_relaxed);
     for (;;) {

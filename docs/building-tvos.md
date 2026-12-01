@@ -324,7 +324,15 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   your kart, so every run measures the same scene with nobody holding a controller
   (`--race=<course id>` picks another course and lets you drive).
 - `MKW_PERF_STATS=1` writes the game thread's busy milliseconds per frame (average, median, 95th
-  percentile, worst) to the run's `console.log` every 240 frames.
+  percentile, worst) to the run's `console.log` every 240 frames. `MKW_PERF_STATS=2` adds the frame
+  time (median, 95th percentile, share of frames over 33.3 ms and 25 ms) and splits the game
+  thread's time per frame into its CPU time, off-CPU time inside each kind of wait (VI pacing, GX
+  sync, GX ring full, GX previous frame, AX join, window) and the unaccounted rest, which is mostly
+  time it was runnable without a free core. It reads the thread CPU clock in every wait, so use it
+  for measuring only.
+- `MKW_GX_WORKER_PRIO=<15..47>` sets the GX worker thread's priority (default 45 on tvOS, just
+  below the game thread's 47, unless `MKW_GX_WORKER_QOS` is set; `off` leaves it in its QoS class
+  instead).
 - `MKW_SAMPLE_PROFILE=<delay>:<duration>:<Hz>` starts the built-in sampling profiler
   (`runtime/src/platform/tvos/sample_profiler_tvos.cpp`) after `<delay>` seconds. It writes
   `Logs/profile-<pid>.bin` (program counter and frame-pointer call chain of every thread that used

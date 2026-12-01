@@ -212,6 +212,55 @@ private:
     std::array<PPC_FPR, 18> saved_;
 };
 
+// The FPR numbers selected by a nonvolatile FPR mask, in ascending order (empty for none).
+template <uint32_t Mask, size_t Count>
+constexpr std::array<uint8_t, Count> PpcFprRegisterList() {
+    std::array<uint8_t, Count> list{};
+    size_t n = 0;
+    for (uint32_t reg = 14; reg < 32; ++reg) {
+        if ((Mask & (1u << reg)) != 0) {
+            list[n++] = static_cast<uint8_t>(reg);
+        }
+    }
+    return list;
+}
+
+// PpcNonvolatileFprGuard for a mask known at compile time (statically bound calls): saves exactly
+// the selected registers into a buffer of exactly that size, with fixed indices, instead of
+// resolving the run at run time into an 18-entry buffer.
+template <uint32_t Mask>
+class PpcStaticNonvolatileFprGuard {
+    static constexpr uint32_t kMask = Mask & kPpcAllNonvolatileFprMask;
+    static constexpr size_t kCount = static_cast<size_t>(__builtin_popcount(kMask));
+    static constexpr std::array<uint8_t, kCount> kRegisters = PpcFprRegisterList<kMask, kCount>();
+
+public:
+    explicit PpcStaticNonvolatileFprGuard(CpuContext* cpu) noexcept : cpu_(cpu) {
+        if (!cpu_) {
+            return;
+        }
+        for (size_t i = 0; i < kCount; ++i) {
+            saved_[i] = cpu_->fpr[kRegisters[i]];
+        }
+    }
+
+    ~PpcStaticNonvolatileFprGuard() noexcept {
+        if (!cpu_) {
+            return;
+        }
+        for (size_t i = 0; i < kCount; ++i) {
+            cpu_->fpr[kRegisters[i]] = saved_[i];
+        }
+    }
+
+    PpcStaticNonvolatileFprGuard(const PpcStaticNonvolatileFprGuard&) = delete;
+    PpcStaticNonvolatileFprGuard& operator=(const PpcStaticNonvolatileFprGuard&) = delete;
+
+private:
+    CpuContext* cpu_ = nullptr;
+    std::array<PPC_FPR, kCount> saved_;
+};
+
 class PpcNonvolatileGprGuard {
 public:
     explicit PpcNonvolatileGprGuard(CpuContext* cpu, bool enabled = true) noexcept
@@ -446,35 +495,35 @@ inline bool TryDispatchRawCpuTarget(const RawDispatchRecord* record, CpuContext*
     return true;
 }
 
+// The rare case of DispatchKnownTranslatedCpuTargetStatic: the call arrives from another
+// CpuContext, so it takes over the context and records the execution address. Out of line, so
+// the hot path's stack frame holds only what that path saves.
 template <uint32_t Target>
-inline void DispatchKnownTranslatedCpuTargetStatic(CpuContext* cpu) {
-    const auto invokeKnownTranslated = [&]() {
-        KnownTranslatedCpuCall<Target>::Entry(cpu);
-    };
-
-    // A statically resolved, non-overridable translated call already running
-    // in this CpuContext needs no registry, context, or diagnostic target
-    // transition. This is the normal generated-to-generated hot path.
-    if (TryGetCpuContext() == cpu) {
-        if constexpr (KnownTranslatedCpuCall<Target>::kNonvolatileFprWriteMask == 0) {
-            invokeKnownTranslated();
-            return;
-        } else {
-            PpcNonvolatileFprGuard fprGuard(
-                cpu, KnownTranslatedCpuCall<Target>::kNonvolatileFprWriteMask);
-            invokeKnownTranslated();
-            return;
-        }
-    }
-
+MKW_PPC_NO_INLINE void DispatchKnownTranslatedCpuTargetFromOtherContext(CpuContext* cpu) {
     CpuContextScope contextScope(cpu);
     RecompMod::ScopedTranslatedExecutionAddress translatedExecution(Target);
     if constexpr (KnownTranslatedCpuCall<Target>::kNonvolatileFprWriteMask == 0) {
-        invokeKnownTranslated();
-        return;
+        KnownTranslatedCpuCall<Target>::Entry(cpu);
     } else {
-        PpcNonvolatileFprGuard fprGuard(cpu, KnownTranslatedCpuCall<Target>::kNonvolatileFprWriteMask);
-        invokeKnownTranslated();
+        PpcStaticNonvolatileFprGuard<KnownTranslatedCpuCall<Target>::kNonvolatileFprWriteMask> fprGuard(cpu);
+        KnownTranslatedCpuCall<Target>::Entry(cpu);
+    }
+}
+
+template <uint32_t Target>
+inline void DispatchKnownTranslatedCpuTargetStatic(CpuContext* cpu) {
+    // A statically resolved, non-overridable translated call already running
+    // in this CpuContext needs no registry, context, or diagnostic target
+    // transition. This is the normal generated-to-generated hot path.
+    if (TryGetCpuContext() != cpu) [[unlikely]] {
+        DispatchKnownTranslatedCpuTargetFromOtherContext<Target>(cpu);
+        return;
+    }
+    if constexpr (KnownTranslatedCpuCall<Target>::kNonvolatileFprWriteMask == 0) {
+        KnownTranslatedCpuCall<Target>::Entry(cpu);
+    } else {
+        PpcStaticNonvolatileFprGuard<KnownTranslatedCpuCall<Target>::kNonvolatileFprWriteMask> fprGuard(cpu);
+        KnownTranslatedCpuCall<Target>::Entry(cpu);
     }
 }
 
@@ -590,9 +639,9 @@ inline void InvokeDirectCpu(CpuContext* ctx) {
 [[noreturn]] MKW_PPC_NO_INLINE MKW_PPC_COLD void ReportMissingIndirectJumpTarget(uint32_t target, CpuContext* cpu);
 
 // The common indirect case: an unguarded record called from its own CpuContext, so the full
-// TryDispatchRawCpuTarget would only set the execution address and call.
-MKW_PPC_FORCE_INLINE bool TryDispatchUnguardedRawCpuTarget(uint32_t target, CpuContext* cpu) {
-    const RawDispatchRecord* record = TranslatedFunctionRegistry::FindRawByAddressPtr(target);
+// TryDispatchRawCpuTarget would only set the execution address and call. `record` is the
+// caller's FindRawByAddressPtr(target), which the slow path reuses instead of looking it up again.
+MKW_PPC_FORCE_INLINE bool TryDispatchUnguardedRawCpuTarget(const RawDispatchRecord* record, CpuContext* cpu) {
     if (record == nullptr || record->entry == nullptr || record->preserveNonvolatileGprs ||
         record->nonvolatileFprWriteMask != 0 || TryGetCpuContext() != cpu) {
         return false;
@@ -602,8 +651,9 @@ MKW_PPC_FORCE_INLINE bool TryDispatchUnguardedRawCpuTarget(uint32_t target, CpuC
     return true;
 }
 
-MKW_PPC_NO_INLINE inline void InvokeIndirectJumpSlow(uint32_t target, CpuContext* cpu) {
-    if (TryDispatchRawCpuTarget(TranslatedFunctionRegistry::FindRawByAddressPtr(target), cpu)) {
+MKW_PPC_NO_INLINE inline void InvokeIndirectJumpSlow(uint32_t target, CpuContext* cpu,
+                                                     const RawDispatchRecord* record) {
+    if (TryDispatchRawCpuTarget(record, cpu)) {
         return;
     }
 
@@ -623,17 +673,19 @@ inline void InvokeIndirectJump(uint32_t target, CpuContext* ctx) {
     // This is essential for tail calls via bctr where the 'this' pointer (r3)
     // must be passed correctly to the target function.
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
-    if (TryDispatchUnguardedRawCpuTarget(target, cpu)) {
+    const RawDispatchRecord* record = TranslatedFunctionRegistry::FindRawByAddressPtr(target);
+    if (TryDispatchUnguardedRawCpuTarget(record, cpu)) {
         return;
     }
-    InvokeIndirectJumpSlow(target, cpu);
+    InvokeIndirectJumpSlow(target, cpu, record);
 }
 
-MKW_PPC_NO_INLINE inline void InvokeIndirectCpuSlow(uint32_t target, CpuContext* cpu) {
+MKW_PPC_NO_INLINE inline void InvokeIndirectCpuSlow(uint32_t target, CpuContext* cpu,
+                                                    const RawDispatchRecord* record) {
     if (target == 0) {
         ReportMissingCpuTarget(target, cpu);
     }
-    if (TryDispatchRawCpuTarget(TranslatedFunctionRegistry::FindRawByAddressPtr(target), cpu)) {
+    if (TryDispatchRawCpuTarget(record, cpu)) {
         return;
     }
     if (TryDispatchResolvedCpuTarget(TranslatedFunctionRegistry::FindByAddressPtr(target), cpu)) {
@@ -645,8 +697,9 @@ MKW_PPC_NO_INLINE inline void InvokeIndirectCpuSlow(uint32_t target, CpuContext*
 inline void InvokeIndirectCpu(uint32_t target, CpuContext* ctx) {
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
     ApplyRuntimeCallOptions(target, cpu);
-    if (TryDispatchUnguardedRawCpuTarget(target, cpu)) {
+    const RawDispatchRecord* record = TranslatedFunctionRegistry::FindRawByAddressPtr(target);
+    if (TryDispatchUnguardedRawCpuTarget(record, cpu)) {
         return;
     }
-    InvokeIndirectCpuSlow(target, cpu);
+    InvokeIndirectCpuSlow(target, cpu, record);
 }

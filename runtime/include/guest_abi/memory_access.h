@@ -106,6 +106,18 @@ MKW_MEMORY_FORCE_INLINE bool FlatWriteNeedsPolicy(uint32_t address) {
     return (address & 0xFE000000u) == 0xCC000000u;  // 0xCC000000..0xCDFFFFFF
 }
 
+// The subnormal-single arm of ConvertPpcDoubleToSingleBits, kept out of line: with both arms
+// inline, the compiler computed the shift-and-or of this arm for every float store and then
+// selected between the two results.
+MKW_MEMORY_NO_INLINE MKW_MEMORY_COLD inline uint32_t ConvertPpcDoubleToSubnormalSingleBits(
+    uint64_t bits, uint32_t exponent) {
+    uint32_t narrowed = static_cast<uint32_t>(
+        0x80000000ULL | ((bits & 0x000FFFFFFFFFFFFFULL) >> 21));
+    narrowed >>= (905u - exponent);
+    narrowed |= static_cast<uint32_t>((bits >> 32) & 0x80000000ULL);
+    return narrowed;
+}
+
 // Gekko stfs conversion is a bit-level narrowing operation.  In particular it
 // does not behave like a host double-to-float cast for values which were left
 // in double precision, and it has hardware-tested handling for tiny values.
@@ -120,11 +132,7 @@ MKW_MEMORY_FORCE_INLINE uint32_t ConvertPpcDoubleToSingleBits(double value) {
     // the narrowing exactly as it did when the two arms shared that test.
     if (exponent - 874u <= 22u) [[unlikely]]
     {
-        uint32_t narrowed = static_cast<uint32_t>(
-            0x80000000ULL | ((bits & 0x000FFFFFFFFFFFFFULL) >> 21));
-        narrowed >>= (905u - exponent);
-        narrowed |= static_cast<uint32_t>((bits >> 32) & 0x80000000ULL);
-        return narrowed;
+        return ConvertPpcDoubleToSubnormalSingleBits(bits, exponent);
     }
 
     // Results below the documented conversion range are architecturally
@@ -421,6 +429,13 @@ MKW_MEMORY_FORCE_INLINE bool TryReadGuestScalar(uint32_t address, T& outValue) {
     return true;
 }
 
+// The sparse sub-page and small-mapping tiers of TryGetWritablePointerFast, called out of line
+// from every checked store so the coarse-table hit stays short.
+MKW_MEMORY_NO_INLINE inline bool TryGetWritablePointerOutOfLine(
+    uint32_t address, size_t length, uint8_t*& pointer) {
+    return TryGetWritablePointerFast(address, length, pointer);
+}
+
 template <typename T>
 MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
     static_assert(sizeof(T) >= 1 && sizeof(T) <= kMaxFastScalarSize);
@@ -428,17 +443,16 @@ MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
     // its 4 KiB sub-pages are plain data; MKW's THP buffers share such a page with .text, which
     // used to force ~15% of total CPU through the cold path. The sparse sub-page tier below
     // keeps those stores native while the exact 4 KiB executable guards stay authoritative.
-    if (address > UINT32_MAX - static_cast<uint32_t>(sizeof(T) - 1u)) [[unlikely]]
+    //
+    // One test covers both rejections: an access that fits inside its 1 MiB page neither crosses
+    // into the next page nor wraps past 0xFFFFFFFF (the last page ends exactly there).
+    if ((address & kPageMask) > kPageSize - static_cast<uint32_t>(sizeof(T))) [[unlikely]]
         return false;
-    const uint32_t coarsePage = address >> kPageShift;
-    const uint32_t endAddress = address + static_cast<uint32_t>(sizeof(T) - 1u);
-    if ((endAddress >> kPageShift) != coarsePage) [[unlikely]]
-        return false;
-    const uintptr_t encodedBias = g_fullWritablePageBias[coarsePage];
+    const uintptr_t encodedBias = g_fullWritablePageBias[address >> kPageShift];
     uint8_t* ptr = nullptr;
     if (encodedBias != 0) {
         ptr = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
-    } else if (!TryGetWritablePointerFast(address, sizeof(T), ptr)) [[unlikely]] {
+    } else if (!TryGetWritablePointerOutOfLine(address, sizeof(T), ptr)) [[unlikely]] {
         return false;
     }
     if constexpr (sizeof(T) == 1) {
