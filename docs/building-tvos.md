@@ -330,6 +330,12 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   sync, GX ring full, GX previous frame, AX join, window) and the unaccounted rest, which is mostly
   time it was runnable without a free core. It reads the thread CPU clock in every wait, so use it
   for measuring only.
+- `MKW_AX_VOICE_CAP=<1..100>` (or `[audio] voice_cap_percent`) lowers AX's DSP-cycle budget to
+  that share of the game's own, so AX stops its lowest-priority voices sooner (the Wii's own voice
+  culling). 100, the default, leaves it untouched.
+- `MKW_MATH_NATIVES=0` turns off the native `PSMTXConcat` / `PSMTXMultVec`
+  (`runtime/src/hle/math_natives.cpp`); `verify` checks every call against the translation instead
+  of only the first 4096.
 - `MKW_GX_WORKER_PRIO=<15..47>` sets the GX worker thread's priority (default 45 on tvOS, just
   below the game thread's 47, unless `MKW_GX_WORKER_QOS` is set; `off` leaves it in its QoS class
   instead).

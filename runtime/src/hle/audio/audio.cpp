@@ -6,6 +6,7 @@
 #include "ax_dsp.h"
 #include "music_attenuation.h"
 #include "runtime_log.h"
+#include "runtime_config.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -351,6 +352,65 @@ extern "C" uint32_t DSPAssertTask_8015d57c(uint32_t taskPtr)
 }
 PPC_NATIVE_OVERRIDE(8015D57C, DSPAssertTask_8015d57c, uint32_t, (uint32_t taskPtr), (taskPtr));
 
+namespace {
+// Voice cap: AX itself (__AXSyncPBs) stops its lowest-priority voices when the running voices'
+// estimated DSP cycles exceed __AXMaxDspCycles (small-data r13-26200, set by AXSetMaxDspCycles at
+// 0x80127FDC) - the Wii's own voice culling, which saves both the mix and nw4r's per-voice work on
+// the game thread. Lowering that budget to a share of the game's own value makes AX drop quiet,
+// low-priority voices sooner. [audio] voice_cap_percent (MKW_AX_VOICE_CAP overrides); 100 leaves
+// the budget untouched. Same mechanism as the PS Vita port (redluigi323/Wiitacompiled).
+uint32_t VoiceCapPercent() {
+    static const uint32_t percent = [] {
+        uint32_t value = RuntimeConfigFile::AudioVoiceCapPercent(100);
+        if (const char* env = std::getenv("MKW_AX_VOICE_CAP"); env != nullptr && env[0] != '\0') {
+            char* end = nullptr;
+            const unsigned long parsed = std::strtoul(env, &end, 10);
+            value = (*end == '\0' && parsed <= 100) ? static_cast<uint32_t>(parsed) : 100;
+        }
+        if (value == 0 || value > 100) {
+            value = 100;
+        }
+        if (value != 100) {
+            RT_LOGF("audio", "AX voice cap: %u%% of the game's DSP-cycle budget\n", value);
+        }
+        return value;
+    }();
+    return percent;
+}
+
+// Expose the reduced budget during the AI callback's AX frame. Restore the game's
+// budget afterward unless the callback changed it.
+class ScopedVoiceCap {
+public:
+    ScopedVoiceCap() {
+        const uint32_t percent = VoiceCapPercent();
+        if (percent >= 100 || !Memory::TryRead32(kBudgetAddress, original_) || original_ == 0) {
+            return;
+        }
+        scaled_ = static_cast<uint32_t>(static_cast<uint64_t>(original_) * percent / 100u);
+        applied_ = Memory::TryWrite32(kBudgetAddress, scaled_);
+        static bool logged = false;
+        if (applied_ && !logged) {
+            logged = true;
+            RT_LOGF("audio", "AX voice cap: DSP-cycle budget %u -> %u\n", original_, scaled_);
+        }
+    }
+
+    ~ScopedVoiceCap() {
+        uint32_t current = 0;
+        if (applied_ && Memory::TryRead32(kBudgetAddress, current) && current == scaled_) {
+            Memory::TryWrite32(kBudgetAddress, original_);
+        }
+    }
+
+private:
+    inline static const uint32_t kBudgetAddress = MKW_GADDR(803865A8);
+    uint32_t original_ = 0;
+    uint32_t scaled_ = 0;
+    bool applied_ = false;
+};
+} // namespace
+
 // Each delivered block runs the AI DMA callback and deferred AX task callbacks before the
 // next block, preserving the SoundThread/DSP interleave order real hardware provides.
 void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
@@ -460,7 +520,10 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
                 }
             } else {
                 Memory::TryWrite32(kAICallbackBusyAddr, 1);
-                InvokeIndirectCpu(callback, cpu);
+                {
+                    ScopedVoiceCap voiceCap;
+                    InvokeIndirectCpu(callback, cpu);
+                }
                 Memory::TryWrite32(kAICallbackBusyAddr, 0);
                 AxDspHle::ServiceDeferredCallbacks();
             }

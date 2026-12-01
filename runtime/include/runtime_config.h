@@ -64,6 +64,7 @@ struct RuntimeUserConfig {
     std::optional<float> audioVoicesVolume;
     std::optional<bool> audioMuted;
     std::optional<bool> audioMixWorker;
+    std::optional<uint32_t> audioVoiceCapPercent;
     std::optional<bool> attenuateMusicWhenMediaPlays;
     // Real Wii Remotes passed through to the game's own Bluetooth stack. Off hands
     // Nintendo controllers (e.g. the Wii U Pro Controller) to SDL as plain gamepads.
@@ -518,6 +519,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.audioVoicesVolume = readVolume("voices_volume");
     config.audioMuted = FindConfigValue<bool>(document, "audio", "muted");
     config.audioMixWorker = FindConfigValue<bool>(document, "audio", "mix_worker");
+    config.audioVoiceCapPercent = FindConfigUint(document, "audio", "voice_cap_percent");
     config.attenuateMusicWhenMediaPlays =
         FindConfigValue<bool>(document, "audio", "attenuate_music_when_media_plays");
     config.wiiRemotes = FindConfigValue<bool>(document, "controller", "wii_remotes");
@@ -950,6 +952,11 @@ inline float VoicesVolume(float fallback = 1.0f) {
 
 inline bool AudioMuted(bool fallback = false) {
     return Get().audioMuted.value_or(fallback);
+}
+
+// [audio] voice_cap_percent: share of AX's DSP-cycle budget the game may use (100 = untouched).
+inline uint32_t AudioVoiceCapPercent(uint32_t fallback = 100) {
+    return Get().audioVoiceCapPercent.value_or(fallback);
 }
 
 // Off-thread AX/DSP mix. Default on; false restores the fully synchronous mix.
