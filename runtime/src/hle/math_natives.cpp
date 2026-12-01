@@ -258,16 +258,16 @@ extern "C" void MTX_PSMTXMultVec_8019a91c(CpuContext* ctx) {
     const uint32_t m = ctx->gpr[3];
     const uint32_t src = ctx->gpr[4];
     const uint32_t dst = ctx->gpr[5];
+    // The first store can affect the final row's loads. That case is never verified, so it always
+    // uses the translation. Physical addresses, so cached and uncached aliases count too.
+    constexpr uint32_t kPhysicalAddressMask = 0x3FFFFFFFu;
+    const uint32_t firstStore = dst & kPhysicalAddressMask;
+    const uint32_t lastRow = (m + 0x20u) & kPhysicalAddressMask;
+    if (firstStore < lastRow + 16u && lastRow < firstStore + 4u) [[unlikely]] {
+        MKW_GUEST_NEXT(8019A91C)(ctx);
+        return;
+    }
     if (ShouldVerify(g_multVec)) {
-        // The first store can affect the final row's loads. Check the physical
-        // addresses so cached and uncached aliases also use the translation here.
-        constexpr uint32_t kPhysicalAddressMask = 0x3FFFFFFFu;
-        const uint32_t firstStore = dst & kPhysicalAddressMask;
-        const uint32_t lastRow = (m + 0x20u) & kPhysicalAddressMask;
-        if (firstStore < lastRow + 16u && lastRow < firstStore + 4u) {
-            MKW_GUEST_NEXT(8019A91C)(ctx);
-            return;
-        }
         const MultVecResult result = RunMultVec(ctx, m, src, dst, false);
         MKW_GUEST_NEXT(8019A91C)(ctx);
         RecordVerification(g_multVec, MultVecMatches(dst, result), dst);
