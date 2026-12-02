@@ -53,6 +53,34 @@ index 994196d..fa9987f 100644
              EXCLUDE_FROM_ALL
      )
      FetchContent_MakeAvailable(imgui)
+diff --git a/cmake/AuroraSDL3Patches.cmake b/cmake/AuroraSDL3Patches.cmake
+index d1faad7..15cdcb1 100644
+--- a/cmake/AuroraSDL3Patches.cmake
++++ b/cmake/AuroraSDL3Patches.cmake
+@@ -406,6 +406,23 @@ static bool HIDAPI_DriverWii_InitDevice(SDL_HIDAPI_Device *device)
+     values[1] = (((float)z - ctx->m_fAccelZeroG[2]) / ctx->m_fAccelPerG[2]) * SDL_STANDARD_GRAVITY;
+     values[2] = (((float)y - ctx->m_fAccelZeroG[1]) / ctx->m_fAccelPerG[1]) * SDL_STANDARD_GRAVITY;
+ ]==])
++
++  # iOS/tvOS: SDL runs the run loop for 2 microseconds per pump. A non-zero interval sleeps until
++  # a libdispatch timer fires, which took about 1.5 ms per call on a loaded two-core Apple TV HD
++  # (two calls per frame, on the game thread). Zero makes each call one non-blocking pass.
++  set(_uikit_events "${sdl_source_dir}/src/video/uikit/SDL_uikitevents.m")
++  if (EXISTS "${_uikit_events}")
++    _aurora_sdl3_replace("${_uikit_events}" "UIKit event pump does not block"
++[==[    const CFTimeInterval seconds = 0.000002;
++]==]
++[==[    /* WiiCompiled: see AuroraSDL3Patches.cmake. MKW_UIKIT_PUMP_BLOCK=1 restores SDL's interval. */
++    static CFTimeInterval seconds = -1.0;
++    if (seconds < 0.0) {
++        const char *block = SDL_getenv("MKW_UIKIT_PUMP_BLOCK");
++        seconds = (block && *block && *block != '0') ? 0.000002 : 0.0;
++    }
++]==])
++  endif ()
+ endfunction()
+ 
+ # Script mode (FetchContent PATCH_COMMAND).
 diff --git a/cmake/aurora_core.cmake b/cmake/aurora_core.cmake
 index 0a5178a..d3cdd26 100644
 --- a/cmake/aurora_core.cmake
@@ -233,6 +261,65 @@ index 0000000..29dbd30
 +if (CMAKE_SCRIPT_MODE_FILE AND DEFINED IMGUI_SOURCE_DIR)
 +  aurora_imgui_apply_tvos_patches("${IMGUI_SOURCE_DIR}")
 +endif ()
+diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
+index 0f2a02a..1ba3ca9 100644
+--- a/include/aurora/aurora.h
++++ b/include/aurora/aurora.h
+@@ -160,6 +160,9 @@ void aurora_end_frame();
+ // producer thread.
+ typedef struct AuroraImguiFrame AuroraImguiFrame;
+ bool aurora_begin_frame_window();
++// True when aurora_begin_frame_window would neither fail nor create or release the surface, so it
++// can run while the producer thread is still drawing the previous frame.
++bool aurora_window_frame_ready();
+ bool aurora_begin_frame_gx();
+ AuroraImguiFrame* aurora_end_frame_window();
+ // Takes ownership of frame.
+diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
+index 8422b2a..d746b8a 100644
+--- a/include/aurora/gfx.h
++++ b/include/aurora/gfx.h
+@@ -44,7 +44,21 @@ typedef struct {
+   double effectiveFramesPerSecond;
+ } AuroraPresentTiming;
+ 
++// Running totals of the work Aurora has recorded, one count per recorded frame. Safe to read from any
++// thread: diff two snapshots and divide by the difference in frames for a per-frame average.
++typedef struct {
++  uint64_t frames;
++  uint64_t draws;
++  uint64_t mergedPrimitives;  // primitives folded into an earlier draw instead of starting their own
++  uint64_t vertexBytes;
++  uint64_t indexBytes;
++  uint64_t uniformBytes;
++  uint64_t storageBytes;
++  uint64_t textureUploadBytes;
++} AuroraRecordingTotals;
++
+ const AuroraStats* aurora_get_stats();
++void aurora_get_recording_totals(AuroraRecordingTotals* totals);
+ float aurora_get_fps();
+ void aurora_get_present_timing(AuroraPresentTiming* timing);
+ 
+diff --git a/lib/aurora.cpp b/lib/aurora.cpp
+index d08aa8d..412c1b6 100644
+--- a/lib/aurora.cpp
++++ b/lib/aurora.cpp
+@@ -810,6 +810,14 @@ void aurora_end_frame() { aurora::end_frame(); }
+ 
+ bool aurora_begin_frame_window() { return aurora::begin_frame_window(); }
+ 
++bool aurora_window_frame_ready() {
++#ifdef AURORA_ENABLE_GX
++  return aurora::window::is_presentable() && !aurora::window::is_paused() && static_cast<bool>(aurora::webgpu::g_surface);
++#else
++  return true;
++#endif
++}
++
+ bool aurora_begin_frame_gx() { return aurora::begin_frame_gx(); }
+ 
+ AuroraImguiFrame* aurora_end_frame_window() {
 diff --git a/lib/gamepad.cpp b/lib/gamepad.cpp
 index c66e2a4..3971be4 100644
 --- a/lib/gamepad.cpp
@@ -249,6 +336,76 @@ index c66e2a4..3971be4 100644
        SDL_CloseGamepad(ctrl);
        return -1;
      }
+diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
+index 6981e05..31ed635 100644
+--- a/lib/gfx/recording.cpp
++++ b/lib/gfx/recording.cpp
+@@ -22,6 +22,7 @@
+ #include "../window.hpp"
+ 
+ #include <array>
++#include <atomic>
+ #include <cstring>
+ #include <new>
+ #include <optional>
+@@ -35,6 +36,21 @@
+ #include <tracy/Tracy.hpp>
+ 
+ namespace aurora::gfx {
++namespace {
++// AuroraRecordingTotals, written only by the recording thread (end_recording). The frame count is
++// published last with release, so a reader that loads it with acquire sees totals at least that far.
++struct RecordingTotals {
++  std::atomic<uint64_t> frames{0};
++  std::atomic<uint64_t> draws{0};
++  std::atomic<uint64_t> mergedPrimitives{0};
++  std::atomic<uint64_t> vertexBytes{0};
++  std::atomic<uint64_t> indexBytes{0};
++  std::atomic<uint64_t> uniformBytes{0};
++  std::atomic<uint64_t> storageBytes{0};
++  std::atomic<uint64_t> textureUploadBytes{0};
++};
++RecordingTotals g_recordingTotals;
++} // namespace
+ using namespace detail;
+ 
+ namespace {
+@@ -613,6 +629,18 @@ RecordedFrame end_recording() {
+   frame.stats.lastIndexSize = frame.indices.size();
+   frame.stats.lastStorageSize = frame.storage.size();
+   frame.stats.lastTextureUploadSize = frame.textureUpload.size();
++  {
++    auto& totals = g_recordingTotals;
++    constexpr auto relaxed = std::memory_order_relaxed;
++    totals.draws.fetch_add(frame.stats.drawCallCount, relaxed);
++    totals.mergedPrimitives.fetch_add(frame.stats.mergedDrawCallCount, relaxed);
++    totals.vertexBytes.fetch_add(frame.stats.lastVertSize, relaxed);
++    totals.indexBytes.fetch_add(frame.stats.lastIndexSize, relaxed);
++    totals.uniformBytes.fetch_add(frame.stats.lastUniformSize, relaxed);
++    totals.storageBytes.fetch_add(frame.stats.lastStorageSize, relaxed);
++    totals.textureUploadBytes.fetch_add(frame.stats.lastTextureUploadSize, relaxed);
++    totals.frames.fetch_add(1, std::memory_order_release);
++  }
+ 
+   for (auto& array : gx::g_gxState.arrays) {
+     array.cachedRange = {};
+@@ -1362,3 +1390,16 @@ void pop_debug_group() {
+   aurora::gfx::g_recorder.debugGroupStack.pop_back();
+ #endif
+ }
++
++void aurora_get_recording_totals(AuroraRecordingTotals* totals) {
++  const auto& source = aurora::gfx::g_recordingTotals;
++  constexpr auto relaxed = std::memory_order_relaxed;
++  totals->frames = source.frames.load(std::memory_order_acquire);
++  totals->draws = source.draws.load(relaxed);
++  totals->mergedPrimitives = source.mergedPrimitives.load(relaxed);
++  totals->vertexBytes = source.vertexBytes.load(relaxed);
++  totals->indexBytes = source.indexBytes.load(relaxed);
++  totals->uniformBytes = source.uniformBytes.load(relaxed);
++  totals->storageBytes = source.storageBytes.load(relaxed);
++  totals->textureUploadBytes = source.textureUploadBytes.load(relaxed);
++}
 diff --git a/lib/gx/fifo.cpp b/lib/gx/fifo.cpp
 index afe6328..e5cd0a5 100644
 --- a/lib/gx/fifo.cpp
@@ -324,64 +481,3 @@ index 0361263..82500b5 100644
    constexpr auto name = Unknown;
  #endif
  
-diff --git a/include/aurora/aurora.h b/include/aurora/aurora.h
-index 0f2a02a..1ba3ca9 100644
---- a/include/aurora/aurora.h
-+++ b/include/aurora/aurora.h
-@@ -160,6 +160,9 @@ void aurora_end_frame();
- // producer thread.
- typedef struct AuroraImguiFrame AuroraImguiFrame;
- bool aurora_begin_frame_window();
-+// True when aurora_begin_frame_window would neither fail nor create or release the surface, so it
-+// can run while the producer thread is still drawing the previous frame.
-+bool aurora_window_frame_ready();
- bool aurora_begin_frame_gx();
- AuroraImguiFrame* aurora_end_frame_window();
- // Takes ownership of frame.
-diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index d08aa8d..412c1b6 100644
---- a/lib/aurora.cpp
-+++ b/lib/aurora.cpp
-@@ -810,6 +810,14 @@ void aurora_end_frame() { aurora::end_frame(); }
- 
- bool aurora_begin_frame_window() { return aurora::begin_frame_window(); }
- 
-+bool aurora_window_frame_ready() {
-+#ifdef AURORA_ENABLE_GX
-+  return aurora::window::is_presentable() && !aurora::window::is_paused() && static_cast<bool>(aurora::webgpu::g_surface);
-+#else
-+  return true;
-+#endif
-+}
-+
- bool aurora_begin_frame_gx() { return aurora::begin_frame_gx(); }
- 
- AuroraImguiFrame* aurora_end_frame_window() {
-diff --git a/cmake/AuroraSDL3Patches.cmake b/cmake/AuroraSDL3Patches.cmake
-index d1faad7..15cdcb1 100644
---- a/cmake/AuroraSDL3Patches.cmake
-+++ b/cmake/AuroraSDL3Patches.cmake
-@@ -406,6 +406,23 @@ static bool HIDAPI_DriverWii_InitDevice(SDL_HIDAPI_Device *device)
-     values[1] = (((float)z - ctx->m_fAccelZeroG[2]) / ctx->m_fAccelPerG[2]) * SDL_STANDARD_GRAVITY;
-     values[2] = (((float)y - ctx->m_fAccelZeroG[1]) / ctx->m_fAccelPerG[1]) * SDL_STANDARD_GRAVITY;
- ]==])
-+
-+  # iOS/tvOS: SDL runs the run loop for 2 microseconds per pump. A non-zero interval sleeps until
-+  # a libdispatch timer fires, which took about 1.5 ms per call on a loaded two-core Apple TV HD
-+  # (two calls per frame, on the game thread). Zero makes each call one non-blocking pass.
-+  set(_uikit_events "${sdl_source_dir}/src/video/uikit/SDL_uikitevents.m")
-+  if (EXISTS "${_uikit_events}")
-+    _aurora_sdl3_replace("${_uikit_events}" "UIKit event pump does not block"
-+[==[    const CFTimeInterval seconds = 0.000002;
-+]==]
-+[==[    /* WiiCompiled: see AuroraSDL3Patches.cmake. MKW_UIKIT_PUMP_BLOCK=1 restores SDL's interval. */
-+    static CFTimeInterval seconds = -1.0;
-+    if (seconds < 0.0) {
-+        const char *block = SDL_getenv("MKW_UIKIT_PUMP_BLOCK");
-+        seconds = (block && *block && *block != '0') ? 0.000002 : 0.0;
-+    }
-+]==])
-+  endif ()
- endfunction()
- 
- # Script mode (FetchContent PATCH_COMMAND).

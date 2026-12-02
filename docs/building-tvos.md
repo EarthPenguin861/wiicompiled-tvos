@@ -328,7 +328,9 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   time (median, 95th percentile, share of frames over 33.3 ms and 25 ms) and splits the game
   thread's time per frame into its CPU time, off-CPU time inside each kind of wait (VI pacing, GX
   sync, GX ring full, GX previous frame, AX join, window) and the unaccounted rest, which is mostly
-  time it was runnable without a free core. It reads the thread CPU clock in every wait, so use it
+  time it was runnable without a free core. It also logs Aurora's work per recorded frame (draws, primitives
+  merged into them, kilobytes of vertex, index, uniform, storage and texture data) and how many
+  pipelines it created over the window. It reads the thread CPU clock in every wait, so use it
   for measuring only.
 - `MKW_AX_VOICE_CAP=<1..100>` (or `[audio] voice_cap_percent`) lowers AX's DSP-cycle budget to
   that share of the game's own, so AX stops its lowest-priority voices sooner (the Wii's own voice
