@@ -85,10 +85,10 @@ void ReportRecordingTotals(const AuroraRecordingTotals& now) {
     }
     const double perFrame = static_cast<double>(frames);
     const auto kib = [perFrame](uint64_t to, uint64_t from) { return (to - from) / 1024.0 / perFrame; };
-    RT_LOGF("perf", "aurora average over %llu recorded frames: %.1f draws, %.1f merged primitives;"
+    RT_LOGF("perf", "aurora average over %llu recorded frames: %.1f draws, %.1f merged GX draws;"
                     " staging KiB/frame: vertex %.1f index %.1f uniform %.1f storage %.1f texture %.1f\n",
             static_cast<unsigned long long>(frames), (now.draws - then.draws) / perFrame,
-            (now.mergedPrimitives - then.mergedPrimitives) / perFrame, kib(now.vertexBytes, then.vertexBytes),
+            (now.mergedGxDraws - then.mergedGxDraws) / perFrame, kib(now.vertexBytes, then.vertexBytes),
             kib(now.indexBytes, then.indexBytes), kib(now.uniformBytes, then.uniformBytes),
             kib(now.storageBytes, then.storageBytes), kib(now.textureUploadBytes, then.textureUploadBytes));
 }

@@ -329,7 +329,7 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   thread's time per frame into its CPU time, off-CPU time inside each kind of wait (VI pacing, GX
   sync, GX ring full, GX previous frame, AX join, window) and the unaccounted rest, which is mostly
   time it was runnable without a free core. It also logs Aurora's averages per recorded frame
-  (draws, merged primitives, and staging KiB for vertex, index, uniform, storage and texture data)
+  (draws, merged GX draws, and staging KiB for vertex, index, uniform, storage and texture data)
   and the total pipelines created over the window. Staging usage includes offscreen work and can
   include uniforms reserved for interpolation. It reads the thread CPU clock in every wait, so use it
   for measuring only.

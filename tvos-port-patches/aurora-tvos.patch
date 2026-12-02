@@ -276,7 +276,7 @@ index 0f2a02a..1ba3ca9 100644
  AuroraImguiFrame* aurora_end_frame_window();
  // Takes ownership of frame.
 diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
-index 8422b2a..625f480 100644
+index 8422b2a..f681a59 100644
 --- a/include/aurora/gfx.h
 +++ b/include/aurora/gfx.h
 @@ -44,7 +44,26 @@ typedef struct {
@@ -290,7 +290,7 @@ index 8422b2a..625f480 100644
 +typedef struct {
 +  uint64_t frames;
 +  uint64_t draws;
-+  uint64_t mergedPrimitives;  // primitives folded into an earlier draw instead of starting their own
++  uint64_t mergedGxDraws;  // GX draw commands folded into an earlier draw
 +  uint64_t vertexBytes;
 +  uint64_t indexBytes;
 +  uint64_t uniformBytes;
@@ -342,7 +342,7 @@ index c66e2a4..3971be4 100644
        return -1;
      }
 diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
-index 6981e05..b693bfb 100644
+index 6981e05..cc20795 100644
 --- a/lib/gfx/recording.cpp
 +++ b/lib/gfx/recording.cpp
 @@ -22,7 +22,9 @@
@@ -377,7 +377,7 @@ index 6981e05..b693bfb 100644
 +    auto& totals = g_recordingTotals;
 +    ++totals.frames;
 +    totals.draws += frame.stats.drawCallCount;
-+    totals.mergedPrimitives += frame.stats.mergedDrawCallCount;
++    totals.mergedGxDraws += frame.stats.mergedDrawCallCount;
 +    totals.vertexBytes += frame.stats.lastVertSize;
 +    totals.indexBytes += frame.stats.lastIndexSize;
 +    totals.uniformBytes += frame.stats.lastUniformSize;
