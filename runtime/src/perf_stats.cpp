@@ -2,6 +2,8 @@
 
 #include "runtime_log.h"
 
+#include <aurora/gfx.h>
+
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -37,9 +39,38 @@ struct FrameWindow {
     // Wall time inside each kind of wait without the CPU (blocked, or preempted while spinning).
     std::array<double, kWaitKinds> blockedMs{};  // sums over the window
     double spinMs = 0;                            // CPU time spent inside waits, summed
+    // Aurora's counters for the last frame it encoded, sampled once per presented frame and summed.
+    uint64_t draws = 0;
+    uint64_t mergedDraws = 0;
+    std::array<uint64_t, 5> uploadBytes{};  // vertex, index, uniform, storage, texture
+    uint32_t createdPipelinesAtStart = 0;
 };
 
 FrameWindow g_window;
+
+// Aurora writes these on its render worker; a relaxed load is enough for a statistic.
+uint32_t LoadStat(const uint32_t& value) noexcept {
+#if defined(_WIN32)
+    return value;
+#else
+    return __atomic_load_n(&value, __ATOMIC_RELAXED);
+#endif
+}
+
+void SampleAurora() noexcept {
+    const AuroraStats* stats = aurora_get_stats();
+    if (stats == nullptr) {
+        return;
+    }
+    g_window.draws += LoadStat(stats->drawCallCount);
+    g_window.mergedDraws += LoadStat(stats->mergedDrawCallCount);
+    const uint32_t bytes[] = {LoadStat(stats->lastVertSize), LoadStat(stats->lastIndexSize),
+                              LoadStat(stats->lastUniformSize), LoadStat(stats->lastStorageSize),
+                              LoadStat(stats->lastTextureUploadSize)};
+    for (size_t i = 0; i < g_window.uploadBytes.size(); ++i) {
+        g_window.uploadBytes[i] += bytes[i];
+    }
+}
 
 double Ms(Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }
 
@@ -77,8 +108,21 @@ void ReportDetailed() {
                     " + unaccounted %.2f (p95 %.2f)\n",
             Average(g_window.wallMs), Average(g_window.cpuMs), g_window.spinMs / kWindow, blocked,
             Average(g_window.unaccountedMs), Percentile(g_window.unaccountedMs, 95));
+    const AuroraStats* stats = aurora_get_stats();
+    const uint32_t createdPipelines = stats != nullptr ? LoadStat(stats->createdPipelines) : 0;
+    constexpr double kKiB = 1024.0 * kWindow;
+    RT_LOGF("perf", "aurora per frame (avg): %.1f draws (+%.1f primitives merged into them); uploads KiB: vertex %.1f index %.1f"
+                    " uniform %.1f storage %.1f texture %.1f; %u new pipelines over the window\n",
+            static_cast<double>(g_window.draws) / kWindow, static_cast<double>(g_window.mergedDraws) / kWindow,
+            g_window.uploadBytes[0] / kKiB, g_window.uploadBytes[1] / kKiB, g_window.uploadBytes[2] / kKiB,
+            g_window.uploadBytes[3] / kKiB, g_window.uploadBytes[4] / kKiB,
+            createdPipelines - g_window.createdPipelinesAtStart);
     g_window.blockedMs = {};
     g_window.spinMs = 0;
+    g_window.draws = 0;
+    g_window.mergedDraws = 0;
+    g_window.uploadBytes = {};
+    g_window.createdPipelinesAtStart = createdPipelines;
 }
 
 } // namespace
@@ -156,6 +200,7 @@ void OnFramePresented() noexcept {
         g_window.wallMs[g_window.count] = Ms(wall);
         g_window.cpuMs[g_window.count] = cpuMs;
         g_window.unaccountedMs[g_window.count] = Ms(wall) - cpuMs - blockedTotal;
+        SampleAurora();
     }
     if (++g_window.count < kWindow) {
         return;
