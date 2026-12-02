@@ -341,8 +341,74 @@ index c66e2a4..3971be4 100644
        SDL_CloseGamepad(ctrl);
        return -1;
      }
+diff --git a/lib/gfx/frame.cpp b/lib/gfx/frame.cpp
+index 0014f08..5c7f57d 100644
+--- a/lib/gfx/frame.cpp
++++ b/lib/gfx/frame.cpp
+@@ -24,6 +24,8 @@
+ #include <atomic>
+ #include <chrono>
+ #include <cstdint>
++#include <cstdlib>
++#include <cstring>
+ #include <deque>
+ #include <mutex>
+ #include <optional>
+@@ -68,9 +70,9 @@ std::array<wgpu::Buffer, StagingBufferCount> g_stagingBuffers;
+ std::array<std::atomic<BufferMapState>, StagingBufferCount> g_mappingStates;
+ uint32_t g_frameIndex = UINT32_MAX;
+ 
+-std::array<FramePacket, FrameSlotCount> g_framePackets;
++std::array<FramePacket, MaxFrameSlotCount> g_framePackets;
+ uint64_t g_nextFrameId = 1;
+-render_worker::FrameSlotPool g_frameSlots{FrameSlotCount};
++render_worker::FrameSlotPool g_frameSlots{frame_slot_count()};
+ render_worker::FrameSlotPool g_stagingSlots{StagingBufferCount};
+ 
+ struct RuntimeDrawType {
+@@ -227,7 +229,7 @@ void wait_for_gpu_progress(std::chrono::nanoseconds sleepDuration) {
+ void pace_frame_start() {
+   ZoneScopedN("Frame start pacing");
+ 
+-  if (g_frameSlots.free_count() == FrameSlotCount) {
++  if (g_frameSlots.free_count() == frame_slot_count()) {
+     return;
+   }
+ 
+@@ -294,6 +296,13 @@ void map_staging_buffer(size_t slot, bool releaseSlotOnCompletion = false) {
+ } // namespace
+ 
+ namespace detail {
++size_t frame_slot_count() noexcept {
++  static const size_t count = [] {
++    const char* value = std::getenv("AURORA_FRAME_SLOTS");
++    return value != nullptr && std::strcmp(value, "3") == 0 ? MaxFrameSlotCount : size_t{2};
++  }();
++  return count;
++}
+ 
+ Resources& resources() noexcept { return g_resources; }
+ 
+diff --git a/lib/gfx/frame.hpp b/lib/gfx/frame.hpp
+index 9e1152c..1054e44 100644
+--- a/lib/gfx/frame.hpp
++++ b/lib/gfx/frame.hpp
+@@ -7,8 +7,11 @@
+ 
+ namespace aurora::gfx::detail {
+ 
+-inline constexpr size_t FrameSlotCount = 2;
+-inline constexpr size_t StagingBufferCount = FrameSlotCount + 3;
++// Frames the producer may record ahead of the render worker. AURORA_FRAME_SLOTS picks 2 (the
++// default) or 3 at startup; arrays indexed by a slot are sized for the maximum.
++inline constexpr size_t MaxFrameSlotCount = 3;
++size_t frame_slot_count() noexcept;
++inline constexpr size_t StagingBufferCount = 5;
+ inline constexpr uint64_t StagingBufferSize = UniformBufferSize + VertexBufferSize + IndexBufferSize +
+                                               StorageBufferSize + (UseTextureBuffer ? TextureUploadSize : 0);
+ 
 diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
-index 6981e05..cc20795 100644
+index 6981e05..93bcf21 100644
 --- a/lib/gfx/recording.cpp
 +++ b/lib/gfx/recording.cpp
 @@ -22,7 +22,9 @@
@@ -368,6 +434,15 @@ index 6981e05..cc20795 100644
  using namespace detail;
  
  namespace {
+@@ -163,7 +171,7 @@ struct PassSnapshotPool {
+   std::vector<PassSnapshotEntry> entries;
+   size_t used = 0;
+ };
+-std::array<PassSnapshotPool, FrameSlotCount> g_passSnapshotPools;
++std::array<PassSnapshotPool, MaxFrameSlotCount> g_passSnapshotPools;
+ 
+ PassSnapshotEntry& acquire_pass_snapshot(uint32_t width, uint32_t height, bool wantColor, bool wantDepth,
+                                          bool wantNormal) {
 @@ -613,6 +621,18 @@ RecordedFrame end_recording() {
    frame.stats.lastIndexSize = frame.indices.size();
    frame.stats.lastStorageSize = frame.storage.size();
