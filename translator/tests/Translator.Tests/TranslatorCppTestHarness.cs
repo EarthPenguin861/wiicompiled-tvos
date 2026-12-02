@@ -13,6 +13,8 @@ internal static class TranslatorCppTestHarness
     {
         Path.Combine("runtime", "src", "abi_bridge.cpp"),
         Path.Combine("runtime", "src", "fpu_helpers.cpp"),
+        Path.Combine("runtime", "src", OperatingSystem.IsMacOS() ? "guest_flat_memory_macos.cpp" : "guest_flat_memory.cpp"),
+        Path.Combine("runtime", "src", "hle", "hollywood_gpio.cpp"),
         Path.Combine("runtime", "src", "memory.cpp"),
         Path.Combine("runtime", "src", "ppc_helpers.cpp"),
         Path.Combine("runtime", "src", "ppc_quantized.cpp"),
@@ -118,6 +120,8 @@ internal static class TranslatorCppTestHarness
         var path = Path.Combine(tempRoot, "translator_test_support.cpp");
         const string contents = """
             #include "system_bridge.h"
+            #include "guest_abi/dispatch.h"
+            #include "guest_small_data.h"
             #include "ppc_runtime.h"
             #include "recomp_mod_loader.h"
 
@@ -136,7 +140,15 @@ internal static class TranslatorCppTestHarness
             thread_local uintptr_t g_sehLastAccessedAddress = 0;
             thread_local uint32_t g_sehLastAccessType = 0;
 
+            extern "C" const uint8_t kMkwGuestRegion = static_cast<uint8_t>(GuestRegion::Id::Pal);
+            namespace GuestSmallData {
+            const uint32_t kSda1Base = 0;
+            const uint32_t kSda2Base = 0;
+            }
+
             void NoteIndirectDispatchMemoMisses(uint32_t) noexcept {}
+            void SetRuntimeExitCode(int) {}
+            void RuntimeCrash::WriteCrashArtifacts(std::string_view, std::string_view, const uint32_t*) noexcept {}
             void DebugTrackPcImpl(uint32_t) {}
             void DebugPumpAurora() {}
             #if defined(__GNUC__) || defined(__clang__)
@@ -157,18 +169,12 @@ internal static class TranslatorCppTestHarness
             std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]{};
             std::atomic<uint8_t> g_executableWriteGuardCoarsePages[kExecutableWriteGuardCoarsePageCount]{};
             std::atomic<uint8_t> g_executableWriteGuardMidPages[kExecutableWriteGuardMidPageCount]{};
-            ScopedTranslatedExecutionAddress::ScopedTranslatedExecutionAddress(uint32_t) noexcept {}
-            ScopedTranslatedExecutionAddress::~ScopedTranslatedExecutionAddress() noexcept {}
-            uint32_t CurrentTranslatedExecutionAddress() noexcept { return 0; }
+            uint32_t CurrentTranslatedExecutionAddress() noexcept { return g_currentTranslatedExecutionAddress; }
             bool HandleExecutableWrite(uint32_t, size_t, uint64_t) { return false; }
             void CheckExecutableWrite(uint32_t, size_t, uint64_t) {}
             }
 
-            RuntimeOptions SystemBridge::ParseCommandLine(int, char**) { return {}; }
-            void SystemBridge::Initialize(const RuntimeOptions&) {}
-            void SystemBridge::DumpRegisteredFunctions() {}
-            void SystemBridge::DumpMemoryLayout() {}
-            void SystemBridge::PrintUsage() {}
+            void SystemBridge::Initialize() {}
             void SystemBridge::DumpCpuState(const CpuContext*) {}
             void SystemBridge::DumpCpuState(std::ostream&, const CpuContext*) {}
             """;

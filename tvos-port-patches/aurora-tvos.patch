@@ -309,6 +309,22 @@ index 8422b2a..54777a6 100644
  float aurora_get_fps();
  void aurora_get_present_timing(AuroraPresentTiming* timing);
  
+diff --git a/include/dolphin/gx/GXGeometry.h b/include/dolphin/gx/GXGeometry.h
+index 6f90958..cea1124 100644
+--- a/include/dolphin/gx/GXGeometry.h
++++ b/include/dolphin/gx/GXGeometry.h
+@@ -35,9 +35,11 @@ void GXEnableTexOffsets(GXTexCoordID coord, GXBool line_enable, GXBool point_ena
+ #ifdef TARGET_PC
+ void GXSetArray(GXAttr attr, const void* data, u32 size, u8 stride, bool le);
+ #ifdef __cplusplus
++extern "C++" {
+ static inline void GXSetArray(GXAttr attr, const void* data, u32 size, u8 stride) {
+   GXSetArray(attr, data, size, stride, false);
+ }
++}
+ #endif
+ #define GXSETARRAY(attr, data, size, stride, le) GXSetArray((attr), (data), (size), (stride), (le))
+ #else
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
 index d08aa8d..412c1b6 100644
 --- a/lib/aurora.cpp
@@ -345,27 +361,29 @@ index c66e2a4..3971be4 100644
        return -1;
      }
 diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
-index bc295e2..956bb0d 100644
+index bc295e2..6cd028b 100644
 --- a/lib/gfx/encoding.cpp
 +++ b/lib/gfx/encoding.cpp
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,8 @@
  #include "clear.hpp"
  #include "pipeline_cache.hpp"
  #include "readback/gpu.hpp"
++#include "recording.hpp"
 +#include "resource_cache.hpp"
  #include "tex_copy_conv.hpp"
  #include "tex_palette_conv.hpp"
  #include "../gx/gx.hpp"
-@@ -18,6 +19,8 @@
+@@ -18,7 +20,9 @@
  
  #include <algorithm>
  #include <array>
 +#include <atomic>
-+#include <cstdlib>
  #include <cstdint>
++#include <cstdlib>
  #include <cstring>
  #include <string>
-@@ -34,6 +37,30 @@ using webgpu::g_queue;
+ #include <utility>
+@@ -34,6 +38,31 @@ using webgpu::g_queue;
  namespace {
  constexpr Module Log{"aurora::gfx"};
  WGPURenderPipeline g_currentPipeline = nullptr;
@@ -373,6 +391,7 @@ index bc295e2..956bb0d 100644
 +// Other group 2 binds invalidate this state through bind_pass_defaults or forget_texture_group.
 +BindGroupRef g_currentTextureGroup = 0;
 +bool g_skipRedundantTextureBinds = false;
++bool g_countTextureBinds = false;
 +uint64_t g_passTextureBindsIssued = 0;
 +uint64_t g_passTextureBindsSkipped = 0;
 +std::atomic<uint64_t> g_textureBindsIssued{0};
@@ -396,7 +415,7 @@ index bc295e2..956bb0d 100644
  
  void apply_viewport(const wgpu::RenderPassEncoder& pass, const Viewport& vp) {
    const float minDepth = gx::UseReversedZ ? 1.f - vp.zfar : vp.znear;
-@@ -122,9 +149,11 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+@@ -122,9 +151,12 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
    bool hasViewport = false;
    bool hasScissor = false;
  
@@ -406,12 +425,13 @@ index bc295e2..956bb0d 100644
 +  // Resolve the process-wide toggle at pass setup, outside the per-draw probe.
 +  g_skipRedundantTextureBinds = skip_redundant_texture_binds();
 +  bind_pass_defaults(pass);
++  g_countTextureBinds = recording_totals_enabled();
 +  g_passTextureBindsIssued = 0;
 +  g_passTextureBindsSkipped = 0;
  
    for (auto& cmd : passInfo.commands) {
  #ifdef AURORA_GFX_DEBUG_GROUPS
-@@ -167,8 +196,7 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+@@ -167,8 +199,7 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
      case CommandType::CustomDraw: {
        render_custom_draw(cmd.data.customDraw, pass, passInfo);
        g_currentPipeline = nullptr;
@@ -421,7 +441,7 @@ index bc295e2..956bb0d 100644
        if (hasViewport) {
          apply_viewport(pass, currentViewport);
        }
-@@ -189,6 +217,13 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+@@ -189,6 +220,13 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
      pass.PopDebugGroup();
    }
  #endif
@@ -435,18 +455,22 @@ index bc295e2..956bb0d 100644
  }
  
  void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo, uint32_t passIndex) {
-@@ -490,6 +525,23 @@ void bind_pipeline(const wgpu::RenderPipeline& pipeline, const wgpu::RenderPassE
+@@ -490,6 +528,27 @@ void bind_pipeline(const wgpu::RenderPipeline& pipeline, const wgpu::RenderPassE
    g_currentPipeline = pipeline.Get();
  }
  
 +void bind_texture_group(BindGroupRef ref, const wgpu::RenderPassEncoder& pass) {
 +  if (ref == g_currentTextureGroup && g_skipRedundantTextureBinds) {
-+    ++g_passTextureBindsSkipped;
++    if (g_countTextureBinds) {
++      ++g_passTextureBindsSkipped;
++    }
 +    return;
 +  }
 +  pass.SetBindGroup(2, find_bind_group(ref));
 +  g_currentTextureGroup = ref;
-+  ++g_passTextureBindsIssued;
++  if (g_countTextureBinds) {
++    ++g_passTextureBindsIssued;
++  }
 +}
 +
 +void forget_texture_group() noexcept { g_currentTextureGroup = 0; }
@@ -639,7 +663,7 @@ index 9e1152c..ade47e8 100644
                                                StorageBufferSize + (UseTextureBuffer ? TextureUploadSize : 0);
  
 diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
-index 6981e05..3a58324 100644
+index 6981e05..3ce4498 100644
 --- a/lib/gfx/recording.cpp
 +++ b/lib/gfx/recording.cpp
 @@ -22,7 +22,9 @@
@@ -674,11 +698,20 @@ index 6981e05..3a58324 100644
  
  PassSnapshotEntry& acquire_pass_snapshot(uint32_t width, uint32_t height, bool wantColor, bool wantDepth,
                                           bool wantNormal) {
-@@ -613,6 +621,18 @@ RecordedFrame end_recording() {
+@@ -575,6 +583,8 @@ void enqueue_pass(FramePacket& frame, uint32_t passIndex) {
+ 
+ namespace detail {
+ 
++bool recording_totals_enabled() noexcept { return g_recordingTotalsEnabled.load(std::memory_order_relaxed); }
++
+ void begin_recording(FramePacket& packet, size_t frameSlot) {
+   CHECK(!g_recorder.active(), "A recording session is already active");
+   if (g_recorder.normalRequested && webgpu::enable_normal_buffer()) {
+@@ -613,6 +623,18 @@ RecordedFrame end_recording() {
    frame.stats.lastIndexSize = frame.indices.size();
    frame.stats.lastStorageSize = frame.storage.size();
    frame.stats.lastTextureUploadSize = frame.textureUpload.size();
-+  if (g_recordingTotalsEnabled.load(std::memory_order_relaxed)) {
++  if (recording_totals_enabled()) {
 +    const std::lock_guard lock{g_recordingTotalsMutex};
 +    auto& totals = g_recordingTotals;
 +    ++totals.frames;
@@ -693,7 +726,7 @@ index 6981e05..3a58324 100644
  
    for (auto& array : gx::g_gxState.arrays) {
      array.cachedRange = {};
-@@ -1362,3 +1382,15 @@ void pop_debug_group() {
+@@ -1362,3 +1384,15 @@ void pop_debug_group() {
    aurora::gfx::g_recorder.debugGroupStack.pop_back();
  #endif
  }
@@ -709,6 +742,19 @@ index 6981e05..3a58324 100644
 +  }
 +  aurora::gfx::texture_bind_counts(totals->textureBindsIssued, totals->textureBindsSkipped);
 +}
+diff --git a/lib/gfx/recording.hpp b/lib/gfx/recording.hpp
+index f893138..1871b18 100644
+--- a/lib/gfx/recording.hpp
++++ b/lib/gfx/recording.hpp
+@@ -10,6 +10,8 @@
+ 
+ namespace aurora::gfx::detail {
+ 
++bool recording_totals_enabled() noexcept;
++
+ struct FramePacket;
+ 
+ struct RecordedFrame {
 diff --git a/lib/gx/fifo.cpp b/lib/gx/fifo.cpp
 index afe6328..e5cd0a5 100644
 --- a/lib/gx/fifo.cpp
