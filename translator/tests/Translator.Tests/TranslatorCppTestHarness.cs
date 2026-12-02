@@ -136,6 +136,7 @@ internal static class TranslatorCppTestHarness
             thread_local uintptr_t g_sehLastAccessedAddress = 0;
             thread_local uint32_t g_sehLastAccessType = 0;
 
+            void NoteIndirectDispatchMemoMisses(uint32_t) noexcept {}
             void DebugTrackPcImpl(uint32_t) {}
             void DebugPumpAurora() {}
             #if defined(__GNUC__) || defined(__clang__)

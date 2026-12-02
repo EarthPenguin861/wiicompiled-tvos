@@ -382,6 +382,7 @@ void TranslatedFunctionRegistry::Finalize() {
                   << " registration(s) took over an address by priority" << std::endl;
     }
     std::string validationError;
+    bool useHighBits = true;
     {
         std::lock_guard<std::mutex> lock(RegistryMutex());
         // Publication is one-way: cached pointers into the rebuilt vectors
@@ -400,18 +401,17 @@ void TranslatedFunctionRegistry::Finalize() {
             addressEntries.clear();
             addressEntries.rehash(0);
             RegistryFrozen().store(true, std::memory_order_release);
-            // Published to memo probes by the release store below.
             const char* highBits = std::getenv("MKW_DISPATCH_MEMO_HIGH_BITS");
-            const bool useHighBits = highBits == nullptr || std::strcmp(highBits, "0") != 0;
-            g_indirectDispatchMemoShift = useHighBits ? kIndirectDispatchMemoHighShift : 0u;
-            lookupPublished_.store(true, std::memory_order_release);
+            useHighBits = highBits == nullptr || std::strcmp(highBits, "0") != 0;
+            lookupMemoShift_.store(useHighBits ? kIndirectDispatchMemoHighShift : uint8_t{0},
+                                   std::memory_order_release);
         }
     }
     if (!validationError.empty()) {
         throw std::runtime_error("[" RT_TAG_RUNTIME "] " + validationError);
     }
     RT_LOG(RT_TAG_RUNTIME) << "Indirect-call memo index: "
-                           << (g_indirectDispatchMemoShift != 0 ? "high bits" : "low bits") << std::endl;
+                           << (useHighBits ? "high bits" : "low bits") << std::endl;
 }
 
 const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(uint32_t address) {

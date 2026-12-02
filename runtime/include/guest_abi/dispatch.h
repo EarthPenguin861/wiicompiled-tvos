@@ -8,7 +8,6 @@
 
 #include <array>
 #include <atomic>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -376,14 +375,13 @@ inline thread_local IndirectRawDispatchMemoEntry
 // low bits of the address: indexing with them makes every target that shares address bits
 // 2..10 collide. kIndirectDispatchMemoHighShift indexes with the product's top bits instead
 // (Fibonacci hashing); 0 keeps the old low-bit index (MKW_DISPATCH_MEMO_HIGH_BITS=0, for A/B).
-// Both are correct, since a probe compares the full address. Finalize sets it before it
-// releases lookupPublished_, and every memo probe acquires that flag first.
-inline constexpr uint32_t kIndirectDispatchMemoHighShift =
-    32u - static_cast<uint32_t>(std::bit_width(kIndirectDispatchCacheEntries) - 1);
-inline uint32_t g_indirectDispatchMemoShift = kIndirectDispatchMemoHighShift;
+// Both indices compare the full address. Publish the shift with the registry so a
+// probe needs only one global load for both publication and indexing.
+inline constexpr uint8_t kIndirectDispatchMemoHighShift = 23;
+static_assert((uint64_t{1} << (32 - kIndirectDispatchMemoHighShift)) == kIndirectDispatchCacheEntries);
 
-inline size_t IndirectDispatchMemoIndex(uint32_t address) noexcept {
-    return (((address >> 2) * 2654435761u) >> g_indirectDispatchMemoShift) &
+MKW_PPC_FORCE_INLINE size_t IndirectDispatchMemoIndex(uint32_t address, uint8_t shift) noexcept {
+    return (((address >> 2) * 2654435761u) >> shift) &
            (kIndirectDispatchCacheEntries - 1);
 }
 
@@ -397,15 +395,15 @@ public:
     static void Register(TranslatedFunctionInfo info);
     static void Finalize();
     static inline bool IsLookupPublished() noexcept {
-        return lookupPublished_.load(std::memory_order_acquire);
+        return lookupMemoShift_.load(std::memory_order_acquire) != kLookupUnpublished;
     }
     static inline const TranslatedFunctionInfo* FindByAddressPtr(uint32_t address) {
-        if (!lookupPublished_.load(std::memory_order_acquire)) {
+        const uint8_t shift = lookupMemoShift_.load(std::memory_order_acquire);
+        if (shift == kLookupUnpublished) {
             return FindByAddressPtrSlow(address);
         }
 
-        auto& cached = g_indirectResolvedDispatchMemo[
-            IndirectDispatchMemoIndex(address)];
+        auto& cached = g_indirectResolvedDispatchMemo[IndirectDispatchMemoIndex(address, shift)];
         if (cached.valid && cached.address == address) {
             return cached.info;
         }
@@ -420,12 +418,12 @@ public:
     // the inliner's budget and out-of-lined the probe itself, which is the part
     // every bctrl executes.
     static MKW_PPC_FORCE_INLINE const RawDispatchRecord* FindRawByAddressPtr(uint32_t address) {
-        if (!lookupPublished_.load(std::memory_order_acquire)) {
+        const uint8_t shift = lookupMemoShift_.load(std::memory_order_acquire);
+        if (shift == kLookupUnpublished) {
             return nullptr;
         }
 
-        auto& cached = g_indirectRawDispatchMemo[
-            IndirectDispatchMemoIndex(address)];
+        auto& cached = g_indirectRawDispatchMemo[IndirectDispatchMemoIndex(address, shift)];
         if (cached.valid && cached.address == address) {
             return cached.record;
         }
@@ -460,7 +458,8 @@ private:
     // Finalize publishes immutable registry, generated-table, and dynamic raw
     // dispatch storage. Header-inlined cache hits are enabled only after that
     // release publication, so a pre-finalization miss can never poison them.
-    inline static std::atomic_bool lookupPublished_{false};
+    static constexpr uint8_t kLookupUnpublished = 32;
+    inline static std::atomic<uint8_t> lookupMemoShift_{kLookupUnpublished};
 };
 
 // Cold, profile-owned registration data is emitted in compact table shards.
