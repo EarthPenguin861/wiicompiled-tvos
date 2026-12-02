@@ -339,9 +339,10 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
 - `MKW_MATH_NATIVES=0` turns off the native `PSMTXConcat` / `PSMTXMultVec`
   (`runtime/src/hle/math_natives.cpp`); `verify` checks every call against the translation instead
   of only the first 4096.
-- `AURORA_FRAME_SLOTS=3` lets Aurora record a third frame while the render worker still owns two
-  (default 2). It trades a frame of latency and one more frame packet for less waiting on the GX
-  worker when the render worker or GPU falls behind.
+- Set `AURORA_FRAME_SLOTS=3` before graphics initialization to let Aurora record a third frame while the
+  render worker still owns two. All other values use two slots. Aurora logs the selected count at
+  graphics startup. Both modes use five staging buffers. The extra slot can reduce GX worker waits
+  under render load and allow one more frame to queue up for presentation.
 - `MKW_GX_WORKER_PRIO=<15..47>` sets the GX worker thread's priority (default 45 on tvOS, just
   below the game thread's 47, unless `MKW_GX_WORKER_QOS` is set; `off` leaves it in its QoS class
   instead).
