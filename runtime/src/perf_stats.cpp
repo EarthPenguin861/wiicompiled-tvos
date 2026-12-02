@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -42,7 +43,9 @@ struct FrameWindow {
     double spinMs = 0;                            // CPU time spent inside waits, summed
     // Aurora's counters at the start of the window.
     uint32_t createdPipelinesAtStart = 0;
+#if defined(AURORA_HAS_RECORDING_TOTALS)
     AuroraRecordingTotals recordedAtStart{};
+#endif
 };
 
 FrameWindow g_window;
@@ -72,23 +75,24 @@ double Average(const std::array<double, kWindow>& values) {
     return sum / kWindow;
 }
 
-void ReportAurora(uint32_t newPipelines, const AuroraRecordingTotals& now) {
+#if defined(AURORA_HAS_RECORDING_TOTALS)
+void ReportRecordingTotals(const AuroraRecordingTotals& now) {
     const AuroraRecordingTotals& then = g_window.recordedAtStart;
     const uint64_t frames = now.frames - then.frames;
     if (frames == 0) {
-        RT_LOGF("perf", "aurora: no frames recorded over the window; %u pipelines created\n", newPipelines);
+        RT_LOGF("perf", "aurora: no completed recordings in this window\n");
         return;
     }
     const double perFrame = static_cast<double>(frames);
     const auto kib = [perFrame](uint64_t to, uint64_t from) { return (to - from) / 1024.0 / perFrame; };
-    RT_LOGF("perf", "aurora per recorded frame (%llu frames): %.1f draws (+%.1f primitives merged into them);"
-                    " KiB vertex %.1f index %.1f uniform %.1f storage %.1f texture %.1f; %u pipelines created\n",
+    RT_LOGF("perf", "aurora average over %llu recorded frames: %.1f draws, %.1f merged primitives;"
+                    " staging KiB/frame: vertex %.1f index %.1f uniform %.1f storage %.1f texture %.1f\n",
             static_cast<unsigned long long>(frames), (now.draws - then.draws) / perFrame,
             (now.mergedPrimitives - then.mergedPrimitives) / perFrame, kib(now.vertexBytes, then.vertexBytes),
             kib(now.indexBytes, then.indexBytes), kib(now.uniformBytes, then.uniformBytes),
-            kib(now.storageBytes, then.storageBytes), kib(now.textureUploadBytes, then.textureUploadBytes),
-            newPipelines);
+            kib(now.storageBytes, then.storageBytes), kib(now.textureUploadBytes, then.textureUploadBytes));
 }
+#endif
 
 void ReportDetailed() {
     size_t over30 = 0;
@@ -172,7 +176,10 @@ void OnFramePresented() noexcept {
         g_window.lastCpu = cpuNow;
         if (detailed) {
             g_window.createdPipelinesAtStart = ReadCreatedPipelines();
+#if defined(AURORA_HAS_RECORDING_TOTALS)
+            aurora_enable_recording_totals();
             aurora_get_recording_totals(&g_window.recordedAtStart);
+#endif
         }
         return;
     }
@@ -200,10 +207,12 @@ void OnFramePresented() noexcept {
         return;
     }
     const uint32_t createdPipelines = detailed ? ReadCreatedPipelines() : 0;
+#if defined(AURORA_HAS_RECORDING_TOTALS)
     AuroraRecordingTotals recorded{};
     if (detailed) {
         aurora_get_recording_totals(&recorded);
     }
+#endif
     std::array<double, kWindow> sorted = g_window.busyMs;
     std::sort(sorted.begin(), sorted.end());
     double sum = 0;
@@ -214,9 +223,13 @@ void OnFramePresented() noexcept {
             sum / kWindow, sorted[kWindow / 2], sorted[kWindow * 95 / 100], sorted[kWindow - 1]);
     if (detailed) {
         ReportDetailed();
-        ReportAurora(createdPipelines - g_window.createdPipelinesAtStart, recorded);
-        g_window.createdPipelinesAtStart = createdPipelines;
+#if defined(AURORA_HAS_RECORDING_TOTALS)
+        ReportRecordingTotals(recorded);
         g_window.recordedAtStart = recorded;
+#endif
+        RT_LOGF("perf", "aurora pipelines created this window: %u\n",
+                createdPipelines - g_window.createdPipelinesAtStart);
+        g_window.createdPipelinesAtStart = createdPipelines;
     }
     g_window.count = 0;
 }
