@@ -539,7 +539,6 @@ struct DlScanCacheState {
     uint32_t pendingFrontHits = 0;
     uint32_t pendingMapHits = 0;
     uint32_t pendingMisses = 0;
-    uint32_t pendingClears = 0;
 };
 
 static size_t DlScanFrontIndex(uint64_t key) {
@@ -557,12 +556,10 @@ static void CountDlScanProbe(DlScanCacheState& state, uint32_t& counter) {
     PerfStats::AddCount(PerfStats::Counter::DlScanFrontHit, state.pendingFrontHits);
     PerfStats::AddCount(PerfStats::Counter::DlScanMapHit, state.pendingMapHits);
     PerfStats::AddCount(PerfStats::Counter::DlScanMiss, state.pendingMisses);
-    PerfStats::AddCount(PerfStats::Counter::DlScanCacheClear, state.pendingClears);
     state.probesUntilReport = kDlScanCountBatch;
     state.pendingFrontHits = 0;
     state.pendingMapHits = 0;
     state.pendingMisses = 0;
-    state.pendingClears = 0;
 }
 
 static uint64_t HashScanLayoutState() {
@@ -681,7 +678,7 @@ static void StoreDlScanCache(uint32_t listAddr, uint32_t nbytes, uint64_t layout
         s_cache.front.fill({});
         s_cache.entries.clear();
         if (s_cache.countProbes) {
-            ++s_cache.pendingClears;
+            PerfStats::AddCount(PerfStats::Counter::DlScanCacheClear, 1);
         }
         s_cache.storedCommandBytes = 0;
         replacing = false;

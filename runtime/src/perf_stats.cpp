@@ -169,7 +169,9 @@ bool Detailed() noexcept {
 }
 
 void AddCount(Counter counter, uint64_t count) noexcept {
-    g_counters[static_cast<size_t>(counter)].fetch_add(count, std::memory_order_relaxed);
+    if (count != 0) {
+        g_counters[static_cast<size_t>(counter)].fetch_add(count, std::memory_order_relaxed);
+    }
 }
 
 std::chrono::nanoseconds ThreadCpuNow() noexcept {

@@ -24,8 +24,8 @@ enum class Wait : uint8_t {
     Count
 };
 
-// Event counters reported per window (per presented frame) under MKW_PERF_STATS=2. Hot paths
-// count thread-locally and add their counts here in batches.
+// Event counters reported per window (per presented frame) under MKW_PERF_STATS=2.
+// Frequent events are counted thread-locally and added here in batches.
 enum class Counter : uint8_t {
     DlScanFrontHit,    // display-list scan cache: found by the direct-mapped front cache
     DlScanMapHit,      // found in the map behind it

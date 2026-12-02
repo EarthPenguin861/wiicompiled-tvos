@@ -345,7 +345,7 @@ index c66e2a4..3971be4 100644
        return -1;
      }
 diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
-index bc295e2..9beb0e9 100644
+index bc295e2..956bb0d 100644
 --- a/lib/gfx/encoding.cpp
 +++ b/lib/gfx/encoding.cpp
 @@ -6,6 +6,7 @@
@@ -365,13 +365,14 @@ index bc295e2..9beb0e9 100644
  #include <cstdint>
  #include <cstring>
  #include <string>
-@@ -34,6 +37,29 @@ using webgpu::g_queue;
+@@ -34,6 +37,30 @@ using webgpu::g_queue;
  namespace {
  constexpr Module Log{"aurora::gfx"};
  WGPURenderPipeline g_currentPipeline = nullptr;
 +// Texture group bound at group 2 in the pass being encoded; 0 means the empty group or unknown.
-+// Only render_pass and bind_texture_group bind group 2 in a GX scene pass.
++// Other group 2 binds invalidate this state through bind_pass_defaults or forget_texture_group.
 +BindGroupRef g_currentTextureGroup = 0;
++bool g_skipRedundantTextureBinds = false;
 +uint64_t g_passTextureBindsIssued = 0;
 +uint64_t g_passTextureBindsSkipped = 0;
 +std::atomic<uint64_t> g_textureBindsIssued{0};
@@ -395,19 +396,22 @@ index bc295e2..9beb0e9 100644
  
  void apply_viewport(const wgpu::RenderPassEncoder& pass, const Viewport& vp) {
    const float minDepth = gx::UseReversedZ ? 1.f - vp.zfar : vp.znear;
-@@ -123,8 +149,9 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+@@ -122,9 +149,11 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+   bool hasViewport = false;
    bool hasScissor = false;
  
-   // Bind bind group for the whole pass
+-  // Bind bind group for the whole pass
 -  pass.SetBindGroup(0, resources().staticBindGroup);
 -  pass.SetBindGroup(2, gx::g_emptyTextureBindGroup);
++  // Resolve the process-wide toggle at pass setup, outside the per-draw probe.
++  g_skipRedundantTextureBinds = skip_redundant_texture_binds();
 +  bind_pass_defaults(pass);
 +  g_passTextureBindsIssued = 0;
 +  g_passTextureBindsSkipped = 0;
  
    for (auto& cmd : passInfo.commands) {
  #ifdef AURORA_GFX_DEBUG_GROUPS
-@@ -167,8 +194,7 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+@@ -167,8 +196,7 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
      case CommandType::CustomDraw: {
        render_custom_draw(cmd.data.customDraw, pass, passInfo);
        g_currentPipeline = nullptr;
@@ -417,22 +421,26 @@ index bc295e2..9beb0e9 100644
        if (hasViewport) {
          apply_viewport(pass, currentViewport);
        }
-@@ -189,6 +215,9 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+@@ -189,6 +217,13 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
      pass.PopDebugGroup();
    }
  #endif
 +  g_currentTextureGroup = 0;
-+  g_textureBindsIssued.fetch_add(g_passTextureBindsIssued, std::memory_order_relaxed);
-+  g_textureBindsSkipped.fetch_add(g_passTextureBindsSkipped, std::memory_order_relaxed);
++  if (g_passTextureBindsIssued != 0) {
++    g_textureBindsIssued.fetch_add(g_passTextureBindsIssued, std::memory_order_relaxed);
++  }
++  if (g_passTextureBindsSkipped != 0) {
++    g_textureBindsSkipped.fetch_add(g_passTextureBindsSkipped, std::memory_order_relaxed);
++  }
  }
  
  void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo, uint32_t passIndex) {
-@@ -490,6 +519,23 @@ void bind_pipeline(const wgpu::RenderPipeline& pipeline, const wgpu::RenderPassE
+@@ -490,6 +525,23 @@ void bind_pipeline(const wgpu::RenderPipeline& pipeline, const wgpu::RenderPassE
    g_currentPipeline = pipeline.Get();
  }
  
 +void bind_texture_group(BindGroupRef ref, const wgpu::RenderPassEncoder& pass) {
-+  if (ref == g_currentTextureGroup && skip_redundant_texture_binds()) {
++  if (ref == g_currentTextureGroup && g_skipRedundantTextureBinds) {
 +    ++g_passTextureBindsSkipped;
 +    return;
 +  }
