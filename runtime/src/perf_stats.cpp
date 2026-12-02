@@ -23,6 +23,9 @@ using Clock = std::chrono::steady_clock;
 constexpr size_t kWindow = 240;
 constexpr size_t kWaitKinds = static_cast<size_t>(Wait::Count);
 constexpr const char* kWaitNames[kWaitKinds] = {"other", "vi", "gx-sync", "gx-ring", "gx-mark", "ax", "window"};
+constexpr size_t kCounters = static_cast<size_t>(Counter::Count);
+
+std::array<std::atomic<uint64_t>, kCounters> g_counters{};
 
 // Waits of the game thread (the thread that presents frames) since the last presented frame.
 thread_local Clock::duration t_wait{};
@@ -46,6 +49,7 @@ struct FrameWindow {
 #if defined(AURORA_HAS_RECORDING_TOTALS)
     AuroraRecordingTotals recordedAtStart{};
 #endif
+    std::array<uint64_t, kCounters> countersAtStart{};
 };
 
 FrameWindow g_window;
@@ -91,8 +95,31 @@ void ReportRecordingTotals(const AuroraRecordingTotals& now) {
             (now.mergedGxDraws - then.mergedGxDraws) / perFrame, kib(now.vertexBytes, then.vertexBytes),
             kib(now.indexBytes, then.indexBytes), kib(now.uniformBytes, then.uniformBytes),
             kib(now.storageBytes, then.storageBytes), kib(now.textureUploadBytes, then.textureUploadBytes));
+    // Counted while encoding, so only roughly aligned with the recorded frames.
+    RT_LOGF("perf", "aurora texture binds per recorded frame: issued %.1f, skipped as already bound %.1f\n",
+            (now.textureBindsIssued - then.textureBindsIssued) / perFrame,
+            (now.textureBindsSkipped - then.textureBindsSkipped) / perFrame);
 }
 #endif
+
+std::array<uint64_t, kCounters> ReadCounters() noexcept {
+    std::array<uint64_t, kCounters> values{};
+    for (size_t i = 0; i < kCounters; ++i) {
+        values[i] = g_counters[i].load(std::memory_order_relaxed);
+    }
+    return values;
+}
+
+void ReportCounters(const std::array<uint64_t, kCounters>& now) {
+    const auto perFrame = [&now](Counter counter) {
+        const size_t i = static_cast<size_t>(counter);
+        return static_cast<double>(now[i] - g_window.countersAtStart[i]) / kWindow;
+    };
+    RT_LOGF("perf", "per frame: dl scan cache front hits %.1f, map hits %.1f, misses %.1f, clears %.2f;"
+                    " indirect-call memo misses %.1f\n",
+            perFrame(Counter::DlScanFrontHit), perFrame(Counter::DlScanMapHit), perFrame(Counter::DlScanMiss),
+            perFrame(Counter::DlScanCacheClear), perFrame(Counter::DispatchMemoMiss));
+}
 
 void ReportDetailed() {
     size_t over30 = 0;
@@ -141,6 +168,10 @@ bool Detailed() noexcept {
     return detailed;
 }
 
+void AddCount(Counter counter, uint64_t count) noexcept {
+    g_counters[static_cast<size_t>(counter)].fetch_add(count, std::memory_order_relaxed);
+}
+
 std::chrono::nanoseconds ThreadCpuNow() noexcept {
 #if !defined(_WIN32)
     timespec ts{};
@@ -176,6 +207,7 @@ void OnFramePresented() noexcept {
         g_window.lastCpu = cpuNow;
         if (detailed) {
             g_window.createdPipelinesAtStart = ReadCreatedPipelines();
+            g_window.countersAtStart = ReadCounters();
 #if defined(AURORA_HAS_RECORDING_TOTALS)
             aurora_enable_recording_totals();
             aurora_get_recording_totals(&g_window.recordedAtStart);
@@ -207,6 +239,7 @@ void OnFramePresented() noexcept {
         return;
     }
     const uint32_t createdPipelines = detailed ? ReadCreatedPipelines() : 0;
+    const auto counters = detailed ? ReadCounters() : std::array<uint64_t, kCounters>{};
 #if defined(AURORA_HAS_RECORDING_TOTALS)
     AuroraRecordingTotals recorded{};
     if (detailed) {
@@ -230,8 +263,16 @@ void OnFramePresented() noexcept {
         RT_LOGF("perf", "aurora pipelines created this window: %u\n",
                 createdPipelines - g_window.createdPipelinesAtStart);
         g_window.createdPipelinesAtStart = createdPipelines;
+        ReportCounters(counters);
+        g_window.countersAtStart = counters;
     }
     g_window.count = 0;
 }
 
 } // namespace PerfStats
+
+void NoteIndirectDispatchMemoMisses(uint32_t count) noexcept {
+    if (PerfStats::Detailed()) {
+        PerfStats::AddCount(PerfStats::Counter::DispatchMemoMiss, count);
+    }
+}

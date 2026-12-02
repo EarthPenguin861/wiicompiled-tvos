@@ -24,8 +24,20 @@ enum class Wait : uint8_t {
     Count
 };
 
+// Event counters reported per window (per presented frame) under MKW_PERF_STATS=2. Hot paths
+// count thread-locally and add their counts here in batches.
+enum class Counter : uint8_t {
+    DlScanFrontHit,    // display-list scan cache: found by the direct-mapped front cache
+    DlScanMapHit,      // found in the map behind it
+    DlScanMiss,        // not cached
+    DlScanCacheClear,  // the map was full and was cleared
+    DispatchMemoMiss,  // indirect-call memo misses (FindRawByAddressPtr)
+    Count
+};
+
 bool Enabled() noexcept;
 bool Detailed() noexcept;
+void AddCount(Counter counter, uint64_t count) noexcept;
 // Thread CPU time of the calling thread; zero where unsupported.
 std::chrono::nanoseconds ThreadCpuNow() noexcept;
 void AddWait(std::chrono::steady_clock::duration wait, Wait kind = Wait::Other,

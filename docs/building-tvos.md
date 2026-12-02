@@ -330,7 +330,9 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   sync, GX ring full, GX previous frame, AX join, window) and the unaccounted rest, which is mostly
   time it was runnable without a free core. It also logs Aurora's averages per recorded frame
   (draws, merged GX draws, and staging KiB for vertex, index, uniform, storage and texture data)
-  and the total pipelines created over the window. Staging usage includes offscreen work and can
+  and the total pipelines created over the window, Aurora's texture binds issued and skipped as
+  already bound, and per presented frame the display-list scan cache's front hits, map hits,
+  misses and clears and the indirect-call memo misses. Staging usage includes offscreen work and can
   include uniforms reserved for interpolation. It reads the thread CPU clock in every wait, so use it
   for measuring only.
 - `MKW_AX_VOICE_CAP=<1..100>` (or `[audio] voice_cap_percent`) lowers AX's DSP-cycle budget to
@@ -343,6 +345,13 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   render worker still owns two. All other values use two slots. Aurora logs the selected count at
   graphics startup. Both modes use five staging buffers. The extra slot can reduce GX worker waits
   under render load and allow one more frame to queue up for presentation.
+- `AURORA_SKIP_REDUNDANT_BINDS=0` makes Aurora re-bind a GX draw's texture group even when the same
+  group is already bound in the render pass (by default that bind is skipped). Aurora logs the mode.
+- `MKW_GX_DL_FRONT_CACHE=0` turns off the small direct-mapped cache in front of the display-list scan
+  cache map (`runtime/src/hle/gx/gx_dl.cpp`).
+- `MKW_DISPATCH_MEMO_HIGH_BITS=0` indexes the indirect-call memo (`guest_abi/dispatch.h`) with the
+  low bits of its hash, as before build 67. By default it uses the high bits, which spreads out
+  targets that share their low address bits. The runtime logs the mode.
 - `MKW_GX_WORKER_PRIO=<15..47>` sets the GX worker thread's priority (default 45 on tvOS, just
   below the game thread's 47, unless `MKW_GX_WORKER_QOS` is set; `off` leaves it in its QoS class
   instead).

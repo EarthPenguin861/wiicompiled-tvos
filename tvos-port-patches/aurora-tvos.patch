@@ -276,10 +276,10 @@ index 0f2a02a..1ba3ca9 100644
  AuroraImguiFrame* aurora_end_frame_window();
  // Takes ownership of frame.
 diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
-index 8422b2a..f681a59 100644
+index 8422b2a..54777a6 100644
 --- a/include/aurora/gfx.h
 +++ b/include/aurora/gfx.h
-@@ -44,7 +44,26 @@ typedef struct {
+@@ -44,7 +44,29 @@ typedef struct {
    double effectiveFramesPerSecond;
  } AuroraPresentTiming;
  
@@ -296,6 +296,9 @@ index 8422b2a..f681a59 100644
 +  uint64_t uniformBytes;
 +  uint64_t storageBytes;
 +  uint64_t textureUploadBytes;
++  // Encoder side, counted on the render worker (not aligned to the recorded frames above).
++  uint64_t textureBindsIssued;
++  uint64_t textureBindsSkipped;
 +} AuroraRecordingTotals;
 +
  const AuroraStats* aurora_get_stats();
@@ -341,6 +344,131 @@ index c66e2a4..3971be4 100644
        SDL_CloseGamepad(ctrl);
        return -1;
      }
+diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
+index bc295e2..9beb0e9 100644
+--- a/lib/gfx/encoding.cpp
++++ b/lib/gfx/encoding.cpp
+@@ -6,6 +6,7 @@
+ #include "clear.hpp"
+ #include "pipeline_cache.hpp"
+ #include "readback/gpu.hpp"
++#include "resource_cache.hpp"
+ #include "tex_copy_conv.hpp"
+ #include "tex_palette_conv.hpp"
+ #include "../gx/gx.hpp"
+@@ -18,6 +19,8 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
++#include <cstdlib>
+ #include <cstdint>
+ #include <cstring>
+ #include <string>
+@@ -34,6 +37,29 @@ using webgpu::g_queue;
+ namespace {
+ constexpr Module Log{"aurora::gfx"};
+ WGPURenderPipeline g_currentPipeline = nullptr;
++// Texture group bound at group 2 in the pass being encoded; 0 means the empty group or unknown.
++// Only render_pass and bind_texture_group bind group 2 in a GX scene pass.
++BindGroupRef g_currentTextureGroup = 0;
++uint64_t g_passTextureBindsIssued = 0;
++uint64_t g_passTextureBindsSkipped = 0;
++std::atomic<uint64_t> g_textureBindsIssued{0};
++std::atomic<uint64_t> g_textureBindsSkipped{0};
++
++bool skip_redundant_texture_binds() {
++  static const bool enabled = [] {
++    const char* value = std::getenv("AURORA_SKIP_REDUNDANT_BINDS");
++    const bool on = value == nullptr || std::strcmp(value, "0") != 0;
++    Log.info("Redundant texture bind skipping: {}", on ? "on" : "off");
++    return on;
++  }();
++  return enabled;
++}
++
++void bind_pass_defaults(const wgpu::RenderPassEncoder& pass) {
++  pass.SetBindGroup(0, resources().staticBindGroup);
++  pass.SetBindGroup(2, gx::g_emptyTextureBindGroup);
++  g_currentTextureGroup = 0;
++}
+ 
+ void apply_viewport(const wgpu::RenderPassEncoder& pass, const Viewport& vp) {
+   const float minDepth = gx::UseReversedZ ? 1.f - vp.zfar : vp.znear;
+@@ -123,8 +149,9 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+   bool hasScissor = false;
+ 
+   // Bind bind group for the whole pass
+-  pass.SetBindGroup(0, resources().staticBindGroup);
+-  pass.SetBindGroup(2, gx::g_emptyTextureBindGroup);
++  bind_pass_defaults(pass);
++  g_passTextureBindsIssued = 0;
++  g_passTextureBindsSkipped = 0;
+ 
+   for (auto& cmd : passInfo.commands) {
+ #ifdef AURORA_GFX_DEBUG_GROUPS
+@@ -167,8 +194,7 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+     case CommandType::CustomDraw: {
+       render_custom_draw(cmd.data.customDraw, pass, passInfo);
+       g_currentPipeline = nullptr;
+-      pass.SetBindGroup(0, resources().staticBindGroup);
+-      pass.SetBindGroup(2, gx::g_emptyTextureBindGroup);
++      bind_pass_defaults(pass);
+       if (hasViewport) {
+         apply_viewport(pass, currentViewport);
+       }
+@@ -189,6 +215,9 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
+     pass.PopDebugGroup();
+   }
+ #endif
++  g_currentTextureGroup = 0;
++  g_textureBindsIssued.fetch_add(g_passTextureBindsIssued, std::memory_order_relaxed);
++  g_textureBindsSkipped.fetch_add(g_passTextureBindsSkipped, std::memory_order_relaxed);
+ }
+ 
+ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo, uint32_t passIndex) {
+@@ -490,6 +519,23 @@ void bind_pipeline(const wgpu::RenderPipeline& pipeline, const wgpu::RenderPassE
+   g_currentPipeline = pipeline.Get();
+ }
+ 
++void bind_texture_group(BindGroupRef ref, const wgpu::RenderPassEncoder& pass) {
++  if (ref == g_currentTextureGroup && skip_redundant_texture_binds()) {
++    ++g_passTextureBindsSkipped;
++    return;
++  }
++  pass.SetBindGroup(2, find_bind_group(ref));
++  g_currentTextureGroup = ref;
++  ++g_passTextureBindsIssued;
++}
++
++void forget_texture_group() noexcept { g_currentTextureGroup = 0; }
++
++void texture_bind_counts(uint64_t& issued, uint64_t& skipped) noexcept {
++  issued = g_textureBindsIssued.load(std::memory_order_relaxed);
++  skipped = g_textureBindsSkipped.load(std::memory_order_relaxed);
++}
++
+ bool bind_pipeline(PipelineRef ref, const wgpu::RenderPassEncoder& pass) {
+   CompiledPipeline pipeline;
+   if (!get_pipeline(ref, pipeline)) {
+diff --git a/lib/gfx/encoding.hpp b/lib/gfx/encoding.hpp
+index fd2830f..54a8d9f 100644
+--- a/lib/gfx/encoding.hpp
++++ b/lib/gfx/encoding.hpp
+@@ -6,6 +6,13 @@ namespace aurora::gfx {
+ 
+ bool bind_pipeline(PipelineRef ref, const wgpu::RenderPassEncoder& pass);
+ void bind_pipeline(const wgpu::RenderPipeline& pipeline, const wgpu::RenderPassEncoder& pass);
++// Binds a GX texture group to group 2, skipping the bind when the same group is already bound in
++// this render pass (AURORA_SKIP_REDUNDANT_BINDS=0 turns the skip off).
++void bind_texture_group(BindGroupRef ref, const wgpu::RenderPassEncoder& pass);
++// Call after binding anything else to group 2 inside a render pass.
++void forget_texture_group() noexcept;
++// Process-lifetime counts of texture group binds issued and skipped.
++void texture_bind_counts(uint64_t& issued, uint64_t& skipped) noexcept;
+ 
+ namespace detail {
+ void encode_op(wgpu::CommandEncoder& encoder, FramePacket& frame, const FrameOp& op);
 diff --git a/lib/gfx/frame.cpp b/lib/gfx/frame.cpp
 index 0014f08..733da32 100644
 --- a/lib/gfx/frame.cpp
@@ -469,7 +597,7 @@ index 9e1152c..ade47e8 100644
                                                StorageBufferSize + (UseTextureBuffer ? TextureUploadSize : 0);
  
 diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
-index 6981e05..93bcf21 100644
+index 6981e05..3a58324 100644
 --- a/lib/gfx/recording.cpp
 +++ b/lib/gfx/recording.cpp
 @@ -22,7 +22,9 @@
@@ -523,7 +651,7 @@ index 6981e05..93bcf21 100644
  
    for (auto& array : gx::g_gxState.arrays) {
      array.cachedRange = {};
-@@ -1362,3 +1382,12 @@ void pop_debug_group() {
+@@ -1362,3 +1382,15 @@ void pop_debug_group() {
    aurora::gfx::g_recorder.debugGroupStack.pop_back();
  #endif
  }
@@ -533,8 +661,11 @@ index 6981e05..93bcf21 100644
 +}
 +
 +void aurora_get_recording_totals(AuroraRecordingTotals* totals) {
-+  const std::lock_guard lock{aurora::gfx::g_recordingTotalsMutex};
-+  *totals = aurora::gfx::g_recordingTotals;
++  {
++    const std::lock_guard lock{aurora::gfx::g_recordingTotalsMutex};
++    *totals = aurora::gfx::g_recordingTotals;
++  }
++  aurora::gfx::texture_bind_counts(totals->textureBindsIssued, totals->textureBindsSkipped);
 +}
 diff --git a/lib/gx/fifo.cpp b/lib/gx/fifo.cpp
 index afe6328..e5cd0a5 100644
@@ -587,6 +718,32 @@ index afe6328..e5cd0a5 100644
  constexpr uint32_t kDrawBatchSize = 1;
  
  bool sFrameActive = false;
+diff --git a/lib/gx/pipeline.cpp b/lib/gx/pipeline.cpp
+index 1217385..fbe463f 100644
+--- a/lib/gx/pipeline.cpp
++++ b/lib/gx/pipeline.cpp
+@@ -73,7 +73,7 @@ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
+   const std::array offsets{uniformOffset};
+   pass.SetBindGroup(1, resources.uniformBindGroup, offsets.size(), offsets.data());
+   if (data.bindGroups.textureBindGroup) {
+-    pass.SetBindGroup(2, gfx::find_bind_group(data.bindGroups.textureBindGroup));
++    gfx::bind_texture_group(data.bindGroups.textureBindGroup, pass);
+   }
+   pass.SetIndexBuffer(resources.indexBuffer, wgpu::IndexFormat::Uint16, data.idxRange.offset, data.idxRange.size);
+   if (data.dstAlpha != UINT32_MAX) {
+diff --git a/lib/rmlui/pipeline.cpp b/lib/rmlui/pipeline.cpp
+index 82fcbcd..926ecc0 100644
+--- a/lib/rmlui/pipeline.cpp
++++ b/lib/rmlui/pipeline.cpp
+@@ -1015,6 +1015,8 @@ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
+   }
+ 
+   if (data.bindGroup2 != 0) {
++    // Group 2 no longer holds the GX texture group bind_texture_group last bound.
++    gfx::forget_texture_group();
+     const auto bindGroup = gfx::find_bind_group(data.bindGroup2);
+     if ((data.dynamicBindGroupMask & DynamicGroup2) != 0) {
+       const std::array offsets{data.bindGroup2DynamicOffset};
 diff --git a/lib/system_info.cpp b/lib/system_info.cpp
 index 0361263..82500b5 100644
 --- a/lib/system_info.cpp

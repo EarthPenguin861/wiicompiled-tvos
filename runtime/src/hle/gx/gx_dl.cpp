@@ -3,8 +3,10 @@
 #include "gx_cp_decode.h"
 #include "gx_vtx_mirror.h"
 #include "isa/big_endian.h"
+#include "perf_stats.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
 
 // The display-list scan cache validates a cached scan against the live guest
@@ -503,10 +505,59 @@ struct DlScanCacheRecord {
     std::vector<uint8_t> flattened{};
 };
 
+// Direct-mapped front cache over the map, indexed by the key's top bits (MakeIdentityKey mixes
+// the address into them). Holds pointers to map nodes, which stay valid across inserts and
+// rehashes; the only erase is the full clear in StoreDlScanCache, which also clears the front.
+// A front hit returns the same record a map lookup would, since it compares the full key.
+constexpr unsigned kDlScanFrontBits = 8;
+constexpr size_t kDlScanFrontEntries = size_t{1} << kDlScanFrontBits;
+// Counts are batched thread-locally and reported to perf stats every this many probes.
+constexpr uint32_t kDlScanCountBatch = 1024;
+
+struct DlScanFrontEntry {
+    uint64_t key = 0;
+    DlScanCacheRecord* record = nullptr;
+};
+
 struct DlScanCacheState {
     std::unordered_map<uint64_t, DlScanCacheRecord> entries{};
     size_t storedCommandBytes = 0;
+    std::array<DlScanFrontEntry, kDlScanFrontEntries> front{};
+    // MKW_PERF_STATS=2 counts not yet reported.
+    uint32_t pendingFrontHits = 0;
+    uint32_t pendingMapHits = 0;
+    uint32_t pendingMisses = 0;
+    uint32_t pendingClears = 0;
 };
+
+static bool DlScanFrontCacheEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("MKW_GX_DL_FRONT_CACHE");
+        return value == nullptr || std::strcmp(value, "0") != 0;
+    }();
+    return enabled;
+}
+
+static size_t DlScanFrontIndex(uint64_t key) {
+    return static_cast<size_t>(key >> (64u - kDlScanFrontBits));
+}
+
+static void CountDlScanProbe(DlScanCacheState& state, uint32_t& counter) {
+    ++counter;
+    if (state.pendingFrontHits + state.pendingMapHits + state.pendingMisses < kDlScanCountBatch) {
+        return;
+    }
+    if (PerfStats::Detailed()) {
+        PerfStats::AddCount(PerfStats::Counter::DlScanFrontHit, state.pendingFrontHits);
+        PerfStats::AddCount(PerfStats::Counter::DlScanMapHit, state.pendingMapHits);
+        PerfStats::AddCount(PerfStats::Counter::DlScanMiss, state.pendingMisses);
+        PerfStats::AddCount(PerfStats::Counter::DlScanCacheClear, state.pendingClears);
+    }
+    state.pendingFrontHits = 0;
+    state.pendingMapHits = 0;
+    state.pendingMisses = 0;
+    state.pendingClears = 0;
+}
 
 static uint64_t HashScanLayoutState() {
     if (!g_hleGxState.vtxLayoutHashDirty) {
@@ -561,9 +612,23 @@ static DlScanCacheProbe ProbeDlScanCache(const uint8_t* list, uint32_t listAddr,
 
     auto& s_cache = DlScanCache();
     const uint64_t key = DlScanCacheKey(listAddr, nbytes, layoutHash);
-    const auto it = s_cache.entries.find(key);
-    if (it != s_cache.entries.end()) {
-        auto& record = it->second;
+    DlScanCacheRecord* found = nullptr;
+    const bool useFront = DlScanFrontCacheEnabled();
+    DlScanFrontEntry* front = useFront ? &s_cache.front[DlScanFrontIndex(key)] : nullptr;
+    if (front != nullptr && front->record != nullptr && front->key == key) {
+        found = front->record;
+        CountDlScanProbe(s_cache, s_cache.pendingFrontHits);
+    } else if (const auto it = s_cache.entries.find(key); it != s_cache.entries.end()) {
+        found = &it->second;
+        if (front != nullptr) {
+            *front = {key, found};
+        }
+        CountDlScanProbe(s_cache, s_cache.pendingMapHits);
+    } else {
+        CountDlScanProbe(s_cache, s_cache.pendingMisses);
+    }
+    if (found != nullptr) {
+        auto& record = *found;
         const auto& entry = record.result;
         const bool identityMatches = entry.listAddr == CanonicalizeGxMainRamAddress(listAddr) &&
                                      entry.nbytes == nbytes && entry.layoutHash == layoutHash;
@@ -609,6 +674,8 @@ static void StoreDlScanCache(uint32_t listAddr, uint32_t nbytes, uint64_t layout
     if ((!replacing && s_cache.entries.size() >= kDlScanCacheMaxEntries) ||
         s_cache.storedCommandBytes - replacedBytes + incomingBytes > kDlScanCacheMaxStoredBytes) {
         s_cache.entries.clear();
+        s_cache.front.fill({});
+        ++s_cache.pendingClears;
         s_cache.storedCommandBytes = 0;
         replacing = false;
         replacedBytes = 0;
@@ -629,6 +696,9 @@ static void StoreDlScanCache(uint32_t listAddr, uint32_t nbytes, uint64_t layout
     }
     auto [it, inserted] = s_cache.entries.insert_or_assign(key, std::move(record));
     (void)inserted;
+    if (DlScanFrontCacheEnabled()) {
+        s_cache.front[DlScanFrontIndex(key)] = {key, &it->second};
+    }
     s_cache.storedCommandBytes += DlScanCacheRecordBytes(it->second);
     if (replacing) {
         s_cache.storedCommandBytes -= replacedBytes;

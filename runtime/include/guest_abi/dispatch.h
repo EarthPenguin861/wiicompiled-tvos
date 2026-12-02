@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -371,6 +372,26 @@ struct IndirectRawDispatchMemoEntry {
 inline thread_local IndirectRawDispatchMemoEntry
     g_indirectRawDispatchMemo[kIndirectDispatchCacheEntries]{};
 
+// Memo index shift. The multiplicative hash mixes upward, so its low bits depend only on the
+// low bits of the address: indexing with them makes every target that shares address bits
+// 2..10 collide. kIndirectDispatchMemoHighShift indexes with the product's top bits instead
+// (Fibonacci hashing); 0 keeps the old low-bit index (MKW_DISPATCH_MEMO_HIGH_BITS=0, for A/B).
+// Both are correct, since a probe compares the full address. Finalize sets it before it
+// releases lookupPublished_, and every memo probe acquires that flag first.
+inline constexpr uint32_t kIndirectDispatchMemoHighShift =
+    32u - static_cast<uint32_t>(std::bit_width(kIndirectDispatchCacheEntries) - 1);
+inline uint32_t g_indirectDispatchMemoShift = kIndirectDispatchMemoHighShift;
+
+inline size_t IndirectDispatchMemoIndex(uint32_t address) noexcept {
+    return (((address >> 2) * 2654435761u) >> g_indirectDispatchMemoShift) &
+           (kIndirectDispatchCacheEntries - 1);
+}
+
+// Raw memo misses on this thread not yet reported to perf stats (MKW_PERF_STATS=2).
+inline thread_local uint32_t g_indirectRawDispatchMemoMissesPending = 0;
+inline constexpr uint32_t kIndirectDispatchMissReportBatch = 256;
+void NoteIndirectDispatchMemoMisses(uint32_t count) noexcept;
+
 class TranslatedFunctionRegistry {
 public:
     static void Register(TranslatedFunctionInfo info);
@@ -384,7 +405,7 @@ public:
         }
 
         auto& cached = g_indirectResolvedDispatchMemo[
-            ((address >> 2) * 2654435761u) & (kIndirectDispatchCacheEntries - 1)];
+            IndirectDispatchMemoIndex(address)];
         if (cached.valid && cached.address == address) {
             return cached.info;
         }
@@ -404,7 +425,7 @@ public:
         }
 
         auto& cached = g_indirectRawDispatchMemo[
-            ((address >> 2) * 2654435761u) & (kIndirectDispatchCacheEntries - 1)];
+            IndirectDispatchMemoIndex(address)];
         if (cached.valid && cached.address == address) {
             return cached.record;
         }
@@ -426,6 +447,10 @@ private:
             record = FindRawByAddressPtrSlow(address);
         }
         cached = {true, address, record};
+        if (++g_indirectRawDispatchMemoMissesPending == kIndirectDispatchMissReportBatch) {
+            g_indirectRawDispatchMemoMissesPending = 0;
+            NoteIndirectDispatchMemoMisses(kIndirectDispatchMissReportBatch);
+        }
         return record;
     }
 

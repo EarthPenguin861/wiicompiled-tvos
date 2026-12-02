@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -399,12 +400,18 @@ void TranslatedFunctionRegistry::Finalize() {
             addressEntries.clear();
             addressEntries.rehash(0);
             RegistryFrozen().store(true, std::memory_order_release);
+            // Published to memo probes by the release store below.
+            const char* highBits = std::getenv("MKW_DISPATCH_MEMO_HIGH_BITS");
+            const bool useHighBits = highBits == nullptr || std::strcmp(highBits, "0") != 0;
+            g_indirectDispatchMemoShift = useHighBits ? kIndirectDispatchMemoHighShift : 0u;
             lookupPublished_.store(true, std::memory_order_release);
         }
     }
     if (!validationError.empty()) {
         throw std::runtime_error("[" RT_TAG_RUNTIME "] " + validationError);
     }
+    RT_LOG(RT_TAG_RUNTIME) << "Indirect-call memo index: "
+                           << (g_indirectDispatchMemoShift != 0 ? "high bits" : "low bits") << std::endl;
 }
 
 const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(uint32_t address) {
