@@ -301,9 +301,12 @@ builds. The tvOS-specific pieces:
   `-DMKW_TVOS_TRANSLATED_SLP=ON` to test `-fslp-vectorize`. The PPC floating-point options
   (`-fno-fast-math -ffp-contract=off`) still apply. Guest-visible results involving NaN payloads,
   signed zero, and subnormals with FPCR flush-to-zero enabled need comparison on Apple TV hardware.
-  A first check is free: the `[math-native]` startup lines compare the native matrix helpers
-  against the translated code bit for bit, so a mismatch there means SLP changed results. The
-  GitHub workflow exposes the setting as the `translated_slp` input.
+  The `[math-native]` logs can flag early discrepancies. For each of `PSMTXConcat` and
+  `PSMTXMultVec`, the runtime checks up to 4096 eligible calls by comparing the native output
+  bits with the guest memory written by the base translation, which is built with the selected
+  SLP setting. Compare logs from SLP-off and SLP-on builds on the same hardware and workload to
+  investigate whether SLP contributed to a mismatch. The GitHub workflow exposes the setting as
+  the `translated_slp` input.
   The translated build uses `-O2`. Commit `07a36ee` tried `-O3`, and `086bb7a` reverted it after
   Apple TV HD measurements showed similar frame rates and longer game-thread times.
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
