@@ -6,7 +6,7 @@
 # so it is encrypted with the same key before it is published as the release `tvos-<run number>`;
 # Launcher/tvos/fetch-ipa.sh downloads and decrypts it on your own machine for atvloadly.
 name: tvOS build
-run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }})
+run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }})
 
 on:
   workflow_dispatch:
@@ -27,6 +27,10 @@ on:
         options:
           - bundled
           - separate
+      translated_slp:
+        description: Experimental - compile the translated game code with SLP vectorization (docs/building-tvos.md)
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # download game-data assets, publish the encrypted IPA release
@@ -107,7 +111,8 @@ jobs:
             --cpu "${{ inputs.cpu }}" \
             --adhoc-sign \
             --setup-version "0.9.${{ github.run_number }}" \
-            --ipa ${{ inputs.game_data == 'separate' && '--no-bundle-data' || '' }}
+            --ipa ${{ inputs.game_data == 'separate' && '--no-bundle-data' || '' }} \
+            ${{ inputs.translated_slp && '--translated-slp' || '' }}
           df -h /
 
       - name: Publish the encrypted IPA

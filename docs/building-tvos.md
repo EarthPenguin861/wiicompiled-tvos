@@ -296,10 +296,16 @@ builds. The tvOS-specific pieces:
   (`runtime/src/platform/tvos/tvos_app.cpp`).
 - **CPU target.** Desktop AArch64 builds use `-mcpu=native`, which on a Mac would describe the Mac's
   CPU. tvOS builds use `-mcpu=apple-a8` (`MKW_TVOS_CPU`).
-- **SLP vectorization.** tvOS compiles the translated game code with `-fslp-vectorize`; other
-  platforms keep `-fno-slp-vectorize`. The PPC floating-point options (`-fno-fast-math
-  -ffp-contract=off`) still apply, so each SIMD lane rounds like the scalar op it replaces.
-  `-O3` is not used: on the Apple TV HD it made the game thread slower (builds 07a36ee/086bb7a).
+- **SLP vectorization.** Translated code defaults to `-fno-slp-vectorize`. On tvOS, use
+  `build-tvos.command --translated-slp` or configure CMake with
+  `-DMKW_TVOS_TRANSLATED_SLP=ON` to test `-fslp-vectorize`. The PPC floating-point options
+  (`-fno-fast-math -ffp-contract=off`) still apply. Guest-visible results involving NaN payloads,
+  signed zero, and subnormals with FPCR flush-to-zero enabled need comparison on Apple TV hardware.
+  A first check is free: the `[math-native]` startup lines compare the native matrix helpers
+  against the translated code bit for bit, so a mismatch there means SLP changed results. The
+  GitHub workflow exposes the setting as the `translated_slp` input.
+  The translated build uses `-O2`. Commit `07a36ee` tried `-O3`, and `086bb7a` reverted it after
+  Apple TV HD measurements showed similar frame rates and longer game-thread times.
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
   sources. A small patch (`aurora-main/cmake/patches/apply-dawn-tvos-gpu-family.cmake`) makes Dawn
   query the GPU family on tvOS: the A8 is Metal family Apple2 and lacks base-vertex/base-instance
