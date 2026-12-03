@@ -299,9 +299,13 @@ builds. The tvOS-specific pieces:
 - **SLP vectorization.** Translated code defaults to `-fno-slp-vectorize`. On tvOS, use
   `build-tvos.command --translated-slp` or configure CMake with
   `-DMKW_TVOS_TRANSLATED_SLP=ON` to test `-fslp-vectorize`. The PPC floating-point options
-  (`-fno-fast-math -ffp-contract=off`) still apply. Guest-visible results involving NaN payloads,
+  (`-fno-fast-math -ffp-contract=off`) still apply. Omitting `--translated-slp` sets the CMake
+  option back to `OFF`. For direct CMake builds, pass `-DMKW_TVOS_TRANSLATED_SLP=OFF` to reset
+  an existing cache. Ninja rebuilds the translated objects and their precompiled header when
+  the compile flag changes, so either switch can reuse the native build directory.
+  Guest-visible results involving NaN payloads,
   signed zero, and subnormals with FPCR flush-to-zero enabled need comparison on Apple TV hardware.
-  The `[math-native]` logs can flag early discrepancies. For each of `PSMTXConcat` and
+  In the default runtime mode, the `[math-native]` logs can flag early discrepancies. For each of `PSMTXConcat` and
   `PSMTXMultVec`, the runtime checks up to 4096 eligible calls by comparing the native output
   bits with the guest memory written by the base translation, which is built with the selected
   SLP setting. Compare logs from SLP-off and SLP-on builds on the same hardware and workload to

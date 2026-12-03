@@ -63,7 +63,7 @@ Build
   --workspace DIR                 Repository root (default: this script's repository)
   --force-clean-build             Delete local generated and tvOS native build caches
   --parallel N                    Pin translation and build parallelism
-  --translated-slp                Enable experimental SLP for translated game code
+  --translated-slp                Enable experimental SLP for translated game code (default: off)
   --cmake PATH --ninja PATH       Override build tools
   --dotnet PATH                   Override dotnet
   --translator-bin PATH           Use a self-contained Translator.Cli executable
