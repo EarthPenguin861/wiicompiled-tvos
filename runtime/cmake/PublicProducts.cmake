@@ -87,9 +87,20 @@ function(mkw_configure_tvos_bundle target display_name bundle_identifier)
     target_link_libraries(${target} PRIVATE mkw_tvos_objc "-framework AVFoundation" "-framework Foundation")
 endfunction()
 
+# SLP (straight-line) vectorization packs independent scalar operations into
+# SIMD lanes. With -fno-fast-math and -ffp-contract=off every lane still rounds
+# exactly like the scalar op it replaces, so guest-visible results are unchanged.
+# tvOS turns it on: the Apple TV HD's game thread is the frame bottleneck. Other
+# platforms keep the historical setting until it is measured there.
+if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+    set(MKW_TRANSLATED_SLP_OPTION -fslp-vectorize)
+else()
+    set(MKW_TRANSLATED_SLP_OPTION -fno-slp-vectorize)
+endif()
+
 function(mkw_apply_translated_compile_options target)
     target_compile_options(${target} PRIVATE
-        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} -fno-slp-vectorize -mllvm -hot-cold-split=true -w -pipe)
+        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_SLP_OPTION} -mllvm -hot-cold-split=true -w -pipe)
 endfunction()
 
 # Translated shard TUs are the memory-hungry compiles; everything else in the build is

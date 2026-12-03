@@ -296,6 +296,10 @@ builds. The tvOS-specific pieces:
   (`runtime/src/platform/tvos/tvos_app.cpp`).
 - **CPU target.** Desktop AArch64 builds use `-mcpu=native`, which on a Mac would describe the Mac's
   CPU. tvOS builds use `-mcpu=apple-a8` (`MKW_TVOS_CPU`).
+- **SLP vectorization.** tvOS compiles the translated game code with `-fslp-vectorize`; other
+  platforms keep `-fno-slp-vectorize`. The PPC floating-point options (`-fno-fast-math
+  -ffp-contract=off`) still apply, so each SIMD lane rounds like the scalar op it replaces.
+  `-O3` is not used: on the Apple TV HD it made the game thread slower (builds 07a36ee/086bb7a).
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
   sources. A small patch (`aurora-main/cmake/patches/apply-dawn-tvos-gpu-family.cmake`) makes Dawn
   query the GPU family on tvOS: the A8 is Metal family Apple2 and lacks base-vertex/base-instance
