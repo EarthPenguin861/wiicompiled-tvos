@@ -159,6 +159,7 @@ jobs:
           df -h /
 
       - name: Publish the encrypted IPA
+        id: publish
         run: |
           out="$RUNNER_TEMP/out"
           # The app copy is no longer needed and holds another copy of the game data.
@@ -169,7 +170,22 @@ jobs:
           rm -f "$out/WiiCompiled.ipa"
           ls -l "$out"
           tag="tvos-${{ github.run_number }}"
-          gh release create "$tag" "$out"/WiiCompiled.ipa.enc.part-* \
+          # If GitHub refuses the release (run 71 got "HTTP 403: Resource not accessible by
+          # integration" with contents: write granted), keep the encrypted parts as a run artifact
+          # (next step) instead of losing the build.
+          if ! gh release create "$tag" "$out"/WiiCompiled.ipa.enc.part-* \
             --target "${{ github.sha }}" \
             --title "WiiCompiled tvOS build ${{ github.run_number }} (${{ inputs.cpu }}, game data ${{ inputs.game_data || 'bundled' }})" \
-            --notes "Encrypted WiiCompiled.ipa (built for ${{ inputs.cpu }}). Download and decrypt with: bash Launcher/tvos/fetch-ipa.sh KEY_FILE OUT_DIR $tag"
+            --notes "Encrypted WiiCompiled.ipa (built for ${{ inputs.cpu }}). Download and decrypt with: bash Launcher/tvos/fetch-ipa.sh KEY_FILE OUT_DIR $tag"; then
+            echo "::warning::Could not publish release $tag; the encrypted IPA is attached to this run instead."
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Keep the encrypted IPA with the run
+        if: steps.publish.outputs.fallback == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiiCompiled-ipa-enc-${{ github.run_number }}
+          path: ${{ runner.temp }}/out/WiiCompiled.ipa.enc.part-*
+          retention-days: 5
+          if-no-files-found: error
