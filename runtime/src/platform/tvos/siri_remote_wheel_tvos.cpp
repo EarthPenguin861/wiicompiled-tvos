@@ -13,9 +13,11 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 
+#include <aurora/aurora.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_video.h>
 #include <dolphin/pad.h>
 
 #include <algorithm>
@@ -225,16 +227,32 @@ uint16_t SwipeButtons(Sample sample) noexcept {
     return 0;
 }
 
+// Held sideways, with hysteresis (see kEnterLongAxis).
+void UpdateSideways(const Sample& sample) noexcept {
+    const float longAxis = std::fabs(sample.gravity[1]);
+    const float shortAxis = std::fabs(sample.gravity[0]);
+    g_state.sideways = g_state.sideways
+                           ? longAxis < kLeaveLongAxis && shortAxis > kLeaveShortAxis
+                           : longAxis < kEnterLongAxis && shortAxis > kEnterShortAxis;
+}
+
 // The settings bar and its prompts are navigated with arrow keys; a swipe there sends one, the
-// way a swipe sends a D-pad press to the game's menus.
+// way a swipe sends a D-pad press to the game's menus. Dear ImGui's SDL3 backend drops key events
+// that name no window of its own, so the events carry the game window's ID.
 void SendOverlayKey(SDL_Scancode key) noexcept {
     if (key == g_state.overlayKey) {
         return;
     }
-    const auto push = [](SDL_Scancode code, bool down) {
+    SDL_Window* window = aurora_get_window();
+    if (window == nullptr) {
+        window = SDL_GetKeyboardFocus();
+    }
+    const SDL_WindowID windowId = window != nullptr ? SDL_GetWindowID(window) : 0;
+    const auto push = [windowId](SDL_Scancode code, bool down) {
         SDL_Event event{};
         event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
         event.key.timestamp = SDL_GetTicksNS();
+        event.key.windowID = windowId;
         event.key.scancode = code;
         event.key.key = SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false);
         event.key.down = down;
@@ -458,6 +476,9 @@ void Apply(PADStatus* statuses) noexcept {
     // The settings bar, a prompt or the startup screen own the input while they are open.
     if (sample.remote && InputBindings::InputBlocked()) {
         g_state.grabbed = false;
+        // Swipes follow the TV whichever way the remote is held now, also when it was turned
+        // after the bar opened.
+        UpdateSideways(sample);
         SendOverlayKey(ArrowForSwipe(SwipeButtons(sample)));
         return;
     }
@@ -472,11 +493,7 @@ void Apply(PADStatus* statuses) noexcept {
     // After the finish the results and menus belong to menu mode again; holding A there would
     // click straight through them.
     const bool inRace = stage == RaceStage::Starting || stage == RaceStage::Racing;
-    const float longAxis = std::fabs(sample.gravity[1]);
-    const float shortAxis = std::fabs(sample.gravity[0]);
-    g_state.sideways = g_state.sideways
-                           ? longAxis < kLeaveLongAxis && shortAxis > kLeaveShortAxis
-                           : longAxis < kEnterLongAxis && shortAxis > kEnterShortAxis;
+    UpdateSideways(sample);
     if (!inRace) {
         g_state.grabbed = false;
         g_state.suspended = false;

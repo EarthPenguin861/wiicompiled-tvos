@@ -190,6 +190,14 @@ struct ResolutionItem {
 using Clock = std::chrono::steady_clock;
 
 constexpr auto kCursorAutoHideDelay = std::chrono::seconds(5);
+// Sliders. A Siri Remote click is the Enter key, and Enter on a focused slider turns it into a
+// text box, which the Apple TV has no keyboard for: there a click takes the slider instead, swipes
+// move it, and a second click (or Menu) lets go.
+#if MKW_HOST_TVOS
+constexpr ImGuiSliderFlags kSliderFlags = ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput;
+#else
+constexpr ImGuiSliderFlags kSliderFlags = ImGuiSliderFlags_AlwaysClamp;
+#endif
 Clock::time_point g_lastMouseActivity{Clock::now()};
 bool g_cursorHidden = false;
 
@@ -421,7 +429,7 @@ void DrawWiiRemoteSetup() {
         ImGui::SetTooltip("Takes effect the next time the game starts.");
     }
     ImGui::SetNextItemWidth(160.0f);
-    if (ImGui::SliderInt("Pointer sensitivity", &g_wiiIrSensitivity, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+    if (ImGui::SliderInt("Pointer sensitivity", &g_wiiIrSensitivity, 1, 5, "%d", kSliderFlags)) {
         RuntimeConfigFile::SetWiiIrSensitivity(g_wiiIrSensitivity);
     }
     if (ImGui::IsItemHovered()) {
@@ -828,7 +836,7 @@ void DrawMotionTrickSettings(uint32_t port) {
     int sensitivity = MotionTrick::Sensitivity();
     ImGui::SetNextItemWidth(160.0f);
     if (ImGui::SliderInt("Sensitivity##motion", &sensitivity, MotionTrick::kMinSensitivity,
-                         MotionTrick::kMaxSensitivity, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                         MotionTrick::kMaxSensitivity, "%d", kSliderFlags)) {
         MotionTrick::SetSensitivity(sensitivity);
     }
     if (ImGui::IsItemHovered()) {
@@ -951,7 +959,7 @@ void DrawGamepadMapping(uint32_t port) {
             int threshold = static_cast<int>(PADAxisButtonThreshold(mapping->nativeButton));
             ImGui::SetNextItemWidth(bindingWidth);
             if (ImGui::SliderInt(secondary ? "##altThreshold" : "##primaryThreshold", &threshold,
-                                 1, 100, "Threshold: %d%%", ImGuiSliderFlags_AlwaysClamp)) {
+                                 1, 100, "Threshold: %d%%", kSliderFlags)) {
                 const PADButtonMapping updated = {
                     PADAxisButtonIdentity(mapping->nativeButton) | (static_cast<uint32_t>(threshold) << 8),
                     mapping->padButton,
@@ -1080,7 +1088,7 @@ void DrawSiriRemoteSettings() {
     ImGui::SetNextItemWidth(160.0f);
     ImGui::BeginDisabled(SiriRemote::SteeringLockOverridden());
     if (ImGui::SliderInt("Steering sensitivity", &steering, SiriRemote::kMinSteering, SiriRemote::kMaxSteering,
-                         "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                         "%d", kSliderFlags)) {
         steeringSaveFailed = !SiriRemote::SetSteering(steering);
     }
     ImGui::EndDisabled();
@@ -1153,27 +1161,27 @@ void DrawControllerSettings() {
 
 void DrawAudioSettings() {
     ImGui::SetNextItemWidth(220.0f);
-    if (ImGui::SliderInt("Master", &g_audioVolumePercent, 0, 100, "%d%%")) {
+    if (ImGui::SliderInt("Master", &g_audioVolumePercent, 0, 100, "%d%%", kSliderFlags)) {
         const float volume = static_cast<float>(g_audioVolumePercent) / 100.0f;
         AudioBackend::Instance().SetMasterVolume(volume);
         RuntimeConfigFile::SetAudioVolume(volume);
     }
-    if (ImGui::SliderInt("Music", &g_musicVolumePercent, 0, 100, "%d%%")) {
+    if (ImGui::SliderInt("Music", &g_musicVolumePercent, 0, 100, "%d%%", kSliderFlags)) {
         const float volume = static_cast<float>(g_musicVolumePercent) / 100.0f;
         MusicAttenuation::SetMusicVolume(volume);
         RuntimeConfigFile::SetMusicVolume(volume);
     }
-    if (ImGui::SliderInt("Sound Effects", &g_soundEffectsVolumePercent, 0, 100, "%d%%")) {
+    if (ImGui::SliderInt("Sound Effects", &g_soundEffectsVolumePercent, 0, 100, "%d%%", kSliderFlags)) {
         const float volume = static_cast<float>(g_soundEffectsVolumePercent) / 100.0f;
         MusicAttenuation::SetSoundEffectsVolume(volume);
         RuntimeConfigFile::SetSoundEffectsVolume(volume);
     }
-    if (ImGui::SliderInt("UI", &g_uiVolumePercent, 0, 100, "%d%%")) {
+    if (ImGui::SliderInt("UI", &g_uiVolumePercent, 0, 100, "%d%%", kSliderFlags)) {
         const float volume = static_cast<float>(g_uiVolumePercent) / 100.0f;
         MusicAttenuation::SetUiVolume(volume);
         RuntimeConfigFile::SetUiVolume(volume);
     }
-    if (ImGui::SliderInt("Voices", &g_voicesVolumePercent, 0, 100, "%d%%")) {
+    if (ImGui::SliderInt("Voices", &g_voicesVolumePercent, 0, 100, "%d%%", kSliderFlags)) {
         const float volume = static_cast<float>(g_voicesVolumePercent) / 100.0f;
         MusicAttenuation::SetVoicesVolume(volume);
         RuntimeConfigFile::SetVoicesVolume(volume);
