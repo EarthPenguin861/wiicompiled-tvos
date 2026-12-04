@@ -250,9 +250,11 @@ constexpr Uint64 kSwipeDedupeNs = 350'000'000;
 // delivers SDL's, PADRead sends ours); the atomics keep the filter safe on any thread.
 std::atomic<Uint64> g_lastSwipeArrow{0};   // ours
 std::atomic<Uint64> g_lastNativeArrow{0};  // SDL's, while the bar had the input
-// SDL's arrow whose press was dropped; its automatic release is dropped too, or it would let go of
-// our arrow of the same key in Dear ImGui.
-std::atomic<int> g_droppedNativeArrow{SDL_SCANCODE_UNKNOWN};
+// SDL's arrow whose press was dropped (stamped like the two above): its automatic release, which
+// SDL sends on its next event pump, is dropped too, or it would let go of our arrow of the same key
+// in Dear ImGui. Only a release within kSwipeDedupeNs counts, so a stale mark can never swallow a
+// later release and leave a key held.
+std::atomic<Uint64> g_droppedNativeArrow{0};
 std::atomic<bool> g_overlaySwipes{false};  // a motion remote is connected and the bar has the input
 
 bool IsArrow(SDL_Scancode code) noexcept {
@@ -288,14 +290,19 @@ bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
         if (SameSwipe(g_lastSwipeArrow.load(std::memory_order_relaxed), now, code)) {
             // Ours already stepped for this swipe; it is not recorded as SDL's, so it cannot
             // swallow the next swipe.
-            g_droppedNativeArrow.store(code, std::memory_order_relaxed);
+            g_droppedNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
             return false;
         }
         g_lastNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
-    } else if (event->type == SDL_EVENT_KEY_UP && event->key.which == 0) {
-        int dropped = event->key.scancode;
-        if (g_droppedNativeArrow.compare_exchange_strong(dropped, SDL_SCANCODE_UNKNOWN,
-                                                         std::memory_order_relaxed)) {
+        // A press of the marked arrow that passes owns the next release of that key.
+        Uint64 dropped = g_droppedNativeArrow.load(std::memory_order_relaxed);
+        if (dropped != 0 && static_cast<SDL_Scancode>(dropped & 0xFF) == code) {
+            g_droppedNativeArrow.compare_exchange_strong(dropped, 0, std::memory_order_relaxed);
+        }
+    } else if (event->type == SDL_EVENT_KEY_UP && event->key.which == 0 && IsArrow(event->key.scancode)) {
+        Uint64 dropped = g_droppedNativeArrow.load(std::memory_order_relaxed);
+        if (SameSwipe(dropped, SDL_GetTicksNS(), event->key.scancode) &&
+            g_droppedNativeArrow.compare_exchange_strong(dropped, 0, std::memory_order_relaxed)) {
             return false;
         }
     }
