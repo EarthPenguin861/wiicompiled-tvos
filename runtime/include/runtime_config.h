@@ -691,6 +691,7 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     const bool replace = exists && !std::filesystem::is_symlink(path, ec) &&
                          std::filesystem::is_regular_file(path, ec) && std::ofstream(path, std::ios::app).is_open();
     bool saved = false;
+    bool replaced = false;
     if (replace) {
         static std::atomic<uint32_t> saveCount{0};
         auto temporary = path;
@@ -698,6 +699,7 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
                      "." + std::to_string(saveCount.fetch_add(1, std::memory_order_relaxed));
         const auto mode = std::filesystem::status(path, ec).permissions();
         if (!ec && std::ofstream(temporary, std::ios::trunc).is_open()) {
+            replaced = true;
             // Owner-only while the settings are written, then the old file's mode, so a private
             // config never sits readable by others, even briefly.
             std::filesystem::permissions(temporary,
@@ -715,7 +717,10 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
                 std::filesystem::remove(temporary, ec);
             }
         }
-    } else {
+    }
+    if (!replaced) {
+        // No sibling file could be made (say, a read-only folder holding a writable config): write
+        // in place, as before.
         saved = writeTo(path);
     }
     if (!saved) {
