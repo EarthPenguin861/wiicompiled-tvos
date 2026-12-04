@@ -430,7 +430,9 @@ void Start() {
     if (const char* publish = std::getenv("MKW_GX_PUBLISH_BYTES"); publish != nullptr) {
         char* end = nullptr;
         const unsigned long bytes = std::strtoul(publish, &end, 10);
-        if (end != publish && *end == '\0' && bytes >= 256 && bytes <= 65536) {
+        // Digits only: strtoul would also take a sign and wrap a negative value.
+        const bool digits = publish[0] >= '0' && publish[0] <= '9';
+        if (digits && end != publish && *end == '\0' && bytes >= 256 && bytes <= 65536) {
             g_publishBytes = bytes;
             RT_LOGF(RT_TAG_GX, "GX worker publishes every %lu bytes\n", bytes);
         } else {
