@@ -377,8 +377,9 @@ inline thread_local IndirectRawDispatchMemoEntry
 
 // Memo index shift. The multiplicative hash mixes upward, so its low bits depend only on the
 // low bits of the address: indexing with them makes every target that shares address bits
-// 2..10 collide. kIndirectDispatchMemoHighShift indexes with the product's top bits instead
-// (Fibonacci hashing); 0 keeps the old low-bit index (MKW_DISPATCH_MEMO_HIGH_BITS=0, for A/B).
+// 2..10 (2..12 at tvOS's 2048 entries) collide. kIndirectDispatchMemoHighShift indexes with the
+// product's top bits instead (Fibonacci hashing); 0 keeps the old low-bit index
+// (MKW_DISPATCH_MEMO_HIGH_BITS=0, for A/B).
 // Both indices compare the full address. Publish the shift with the registry so a
 // probe needs only one global load for both publication and indexing.
 inline constexpr uint8_t kIndirectDispatchMemoHighShift = MKW_HOST_TVOS ? 21 : 23;
