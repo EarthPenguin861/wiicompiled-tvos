@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -657,14 +659,22 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
         std::filesystem::create_directories(path.parent_path(), ec);
     }
     // Write a sibling file and swap it in, so a failed write (a full disk, say) leaves the old file
-    // whole instead of a truncated one that would lose unrelated settings and paths.
+    // whole instead of a truncated one that would lose unrelated settings and paths. The name is
+    // unique per save, so two instances sharing a config never write into each other's file.
     auto temporary = path;
-    temporary += ".tmp";
+    temporary += ".tmp." + std::to_string(std::random_device{}()) + "." +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     std::ofstream output(temporary, std::ios::trunc);
     if (!output) {
         std::cerr << "[runtime-config] Unable to write " << PathToUtf8(temporary) << std::endl;
         return false;
     }
+    // Keep the old file's permissions (a config with a remote token may be private), before any
+    // setting is written to the new one.
+    if (const auto status = std::filesystem::status(path, ec); !ec && std::filesystem::exists(status)) {
+        std::filesystem::permissions(temporary, status.permissions(), ec);
+    }
+    ec.clear();
     output << *updated;
     // Close before checking, so a failure while flushing the buffered text is caught too.
     output.close();
