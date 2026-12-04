@@ -117,7 +117,11 @@ elseif(MKW_PLATFORM_TVOS AND NOT MKW_TVOS_PGO STREQUAL "")
     endif()
     # A profile from slightly different code still helps; functions it does not match are
     # compiled as without one.
-    set(MKW_PGO_COMPILE_OPTIONS "-fprofile-instr-use=${MKW_TVOS_PGO}"
+    # The profile's hash in the command line makes Ninja recompile when the file is replaced in place.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MKW_TVOS_PGO}")
+    file(SHA256 "${MKW_TVOS_PGO}" MKW_PGO_PROFILE_HASH)
+    string(SUBSTRING "${MKW_PGO_PROFILE_HASH}" 0 16 MKW_PGO_PROFILE_HASH)
+    set(MKW_PGO_COMPILE_OPTIONS "-fprofile-instr-use=${MKW_TVOS_PGO}" -DMKW_PGO_PROFILE=0x${MKW_PGO_PROFILE_HASH}
         -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing)
     message(STATUS "Profile-guided optimization with ${MKW_TVOS_PGO}")
 endif()

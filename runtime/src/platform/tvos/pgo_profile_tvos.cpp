@@ -5,6 +5,11 @@
 // it), so the profile runtime's write at exit never happens. MKW_PGO_WINDOW=<start>:<end> (seconds
 // after launch) clears the counters at <start>, once loading is over, and writes them at <end> to
 // Logs/pgo-<pid>.profraw, so the profile covers the race alone.
+//
+// The game keeps running while the counters are cleared and copied, so a few increments in flight
+// can land on either side of the window. Optimization only uses the counts as relative weights, and
+// a handful out of billions changes none of them. __llvm_profile_dump writes once and stops the
+// profile runtime from writing again at exit.
 
 #include "platform/apple_target.h"
 
@@ -24,7 +29,7 @@
 #include <thread>
 
 extern "C" {
-int __llvm_profile_write_file(void);
+int __llvm_profile_dump(void);
 void __llvm_profile_set_filename(const char* name);
 void __llvm_profile_reset_counters(void);
 }
@@ -50,7 +55,7 @@ struct PgoWindow {
             static std::string path;
             path = (directory / ("pgo-" + std::to_string(getpid()) + ".profraw")).string();
             __llvm_profile_set_filename(path.c_str());
-            const int result = __llvm_profile_write_file();
+            const int result = __llvm_profile_dump();
             RT_LOGF("pgo", "profile written at %u s to %s (result %d)\n", end, path.c_str(), result);
         }).detach();
     }

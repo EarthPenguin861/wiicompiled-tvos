@@ -112,6 +112,15 @@ jobs:
           du -sh Assets/DATA
           df -h /
 
+      - name: Show the profile toolchain
+        if: inputs.pgo == 'generate' || inputs.pgo == 'use'
+        run: |
+          # .profraw files are only guaranteed to merge with the llvm-profdata of the clang that
+          # recorded them: the generate and use builds must show the same versions here.
+          xcodebuild -version
+          xcrun clang --version | head -1
+          xcrun llvm-profdata --version | head -2
+
       - name: Merge the PGO profile
         if: inputs.pgo == 'use'
         run: |
