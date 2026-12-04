@@ -8,5 +8,6 @@
 // and the game leaves the 3-4 player 30 fps mode on its own when a race ends.
 namespace RaceHalfRate {
 bool Enabled();
-void SetEnabled(bool enabled);
+// Applies the value at once (from the next race) and saves it; false when saving failed.
+bool SetEnabled(bool enabled);
 } // namespace RaceHalfRate

@@ -53,9 +53,9 @@ bool Enabled() {
     return Race30Fps().load(std::memory_order_relaxed);
 }
 
-void SetEnabled(bool enabled) {
+bool SetEnabled(bool enabled) {
     Race30Fps().store(enabled, std::memory_order_relaxed);
-    RuntimeConfigFile::SetRace30FpsEnabled(enabled);
+    return RuntimeConfigFile::SetRace30FpsEnabled(enabled);
 }
 
 } // namespace RaceHalfRate

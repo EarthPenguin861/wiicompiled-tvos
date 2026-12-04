@@ -1246,8 +1246,12 @@ void DrawGraphicsSettings() {
     }
     ImGui::TextDisabled("Kart shadows and effects like boost flames and drift sparks. Off is faster.");
     bool race30Fps = RaceHalfRate::Enabled();
+    static bool race30FpsSaveFailed = false;
     if (ImGui::Checkbox("30 fps races", &race30Fps)) {
-        RaceHalfRate::SetEnabled(race30Fps);
+        race30FpsSaveFailed = !RaceHalfRate::SetEnabled(race30Fps);
+    }
+    if (race30FpsSaveFailed) {
+        ImGui::TextDisabled("Could not save this setting; it lasts until the game closes.");
     }
     ImGui::TextDisabled("1-2 player races use the Wii's own 3-4 player mode: two game steps per drawn frame.\n"
                         "The race runs closer to real speed but looks less smooth. Applies from the next race.");
