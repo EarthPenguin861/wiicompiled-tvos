@@ -373,6 +373,15 @@ mkw_configure_product(WiiCompiled)
 mkw_add_product_icon(WiiCompiled)
 if(MKW_PLATFORM_TVOS)
     mkw_configure_tvos_bundle(WiiCompiled "WiiCompiled" "${MKW_TVOS_BUNDLE_IDENTIFIER}")
+    # Lay out the functions a 2P race keeps busy next to each other (game thread first), so the
+    # Apple TV HD's instruction caches and TLBs cover more of them. Link layout only: no code changes.
+    # Regenerate with Launcher/tvos/make-order-file.py from a sampling profile (docs/building-tvos.md).
+    option(MKW_TVOS_LINK_ORDER "Order the tvOS executable's hot functions from WiiCompiled.order" ON)
+    if(MKW_TVOS_LINK_ORDER)
+        set(MKW_TVOS_ORDER_FILE "${MKW_RUNTIME_SOURCE_DIR}/src/platform/tvos/WiiCompiled.order")
+        target_link_options(WiiCompiled PRIVATE "LINKER:-order_file,${MKW_TVOS_ORDER_FILE}")
+        set_property(TARGET WiiCompiled APPEND PROPERTY LINK_DEPENDS "${MKW_TVOS_ORDER_FILE}")
+    endif()
 endif()
 target_sources(WiiCompiled PRIVATE $<TARGET_OBJECTS:mkw_base_registration>)
 target_precompile_headers(WiiCompiled PRIVATE

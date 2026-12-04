@@ -313,6 +313,12 @@ builds. The tvOS-specific pieces:
   the `translated_slp` input.
   The translated build uses `-O2`. Commit `07a36ee` tried `-O3`, and `086bb7a` reverted it after
   Apple TV HD measurements showed similar frame rates and longer game-thread times.
+- **Link order.** The tvOS executable is linked with `-order_file`
+  (`runtime/src/platform/tvos/WiiCompiled.order`), which places the functions a 2P race keeps busy
+  next to each other, game thread first, so more of them fit the Apple TV HD's instruction caches and
+  TLBs. It changes only where functions sit. `-DMKW_TVOS_LINK_ORDER=OFF` turns it off. To regenerate
+  the list, record a profile (`MKW_SAMPLE_PROFILE`, below) and run
+  `python3 Launcher/tvos/make-order-file.py WiiCompiled.app/WiiCompiled WiiCompiled.order Logs/profile-<pid>`.
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
   sources. A small patch (`aurora-main/cmake/patches/apply-dawn-tvos-gpu-family.cmake`) makes Dawn
   query the GPU family on tvOS: the A8 is Metal family Apple2 and lacks base-vertex/base-instance
