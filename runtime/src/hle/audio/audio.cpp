@@ -411,9 +411,12 @@ private:
 };
 } // namespace
 
+namespace {
+
 // Each delivered block runs the AI DMA callback and deferred AX task callbacks before the
 // next block, preserving the SoundThread/DSP interleave order real hardware provides.
-void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
+// Delivers at most maxBlocks blocks and returns how many it delivered.
+int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
 {
     uint32_t startAddr = 0;
     uint32_t length = 0;
@@ -434,14 +437,14 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
             // retain elapsed time here rather than recursively entering the singleton AI/AX device.
             g_ai.accumulatorSeconds += static_cast<double>(deltaMicros) / 1'000'000.0;
             if (g_ai.tickActive) {
-                return;
+                return 0;
             }
             g_ai.tickActive = true;
         }
     }
 
     if (!enabled || startAddr == 0 || length == 0 || sampleRate == 0) {
-        return;
+        return 0;
     }
 
     // Resets tickActive on early return; the normal exit path disarms this and clears the
@@ -461,7 +464,7 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
     const double bytesPerSecond = static_cast<double>(sampleRate) * kAudioChannels * kBytesPerSample;
     const double blockDuration = static_cast<double>(length) / bytesPerSecond;
     if (blockDuration <= 0.0) {
-        return;
+        return 0;
     }
 
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
@@ -505,7 +508,7 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
                     ReportAudioProblem("Audio", "failed to read DMA buffer; disabling audio DMA");
                 }
                 g_ai.enabled = false;
-                return;
+                return blocksCompleted;
             }
         }
 
@@ -538,7 +541,7 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
             g_ai.bytesLeft = g_ai.length;
         }
 
-        if (++blocksCompleted >= kMaxBlocksPerTick) {
+        if (++blocksCompleted >= maxBlocks) {
             break;
         }
     }
@@ -554,6 +557,14 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
         g_ai.tickActive = false;
         activeTickReset.armed = false;
     }
+    return blocksCompleted;
+}
+
+} // namespace
+
+void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
+{
+    TickAudioBlocks(ctx, deltaMicros, kMaxBlocksPerTick);
 }
 
 namespace {
@@ -608,4 +619,28 @@ void Audio_HLE_PollDeferred()
         throw;
     }
     OS_HLE_EndDeferredGuestCallbacks();
+}
+
+int Audio_HLE_PollBetweenUpdates()
+{
+    // Not while interrupts are off (no AI interrupt would be taken there either), and not while a
+    // mix is in flight: the block would first wait for it in JoinMixWorker, the wait this pump is
+    // meant to take off the game thread.
+    if (!OS_HLE_InterruptsEnabled() || AxDspHle::MixWorkerBusy()) {
+        return 0;
+    }
+
+    GuestInterruptCallbackContext interrupt;
+    CpuContext* cpu = interrupt.get();
+
+    OS_HLE_BeginDeferredGuestCallbacks();
+    int delivered = 0;
+    try {
+        delivered = TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), 1);
+    } catch (...) {
+        OS_HLE_EndDeferredGuestCallbacks();
+        throw;
+    }
+    OS_HLE_EndDeferredGuestCallbacks();
+    return delivered;
 }

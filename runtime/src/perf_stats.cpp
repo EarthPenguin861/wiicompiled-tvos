@@ -116,9 +116,10 @@ void ReportCounters(const std::array<uint64_t, kCounters>& now) {
         return static_cast<double>(now[i] - g_window.countersAtStart[i]) / kWindow;
     };
     RT_LOGF("perf", "per frame: dl scan cache front hits %.1f, map hits %.1f, misses %.1f, clears %.2f;"
-                    " indirect-call memo misses %.1f\n",
+                    " indirect-call memo misses %.1f; audio blocks between updates %.2f\n",
             perFrame(Counter::DlScanFrontHit), perFrame(Counter::DlScanMapHit), perFrame(Counter::DlScanMiss),
-            perFrame(Counter::DlScanCacheClear), perFrame(Counter::DispatchMemoMiss));
+            perFrame(Counter::DlScanCacheClear), perFrame(Counter::DispatchMemoMiss),
+            perFrame(Counter::AudioUpdatePump));
 }
 
 void ReportDetailed() {

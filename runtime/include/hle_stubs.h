@@ -26,6 +26,10 @@ void Audio_HLE_Poll(CpuContext* ctx);
 // OS_HLE_ProcessAlarmsDeferred does, so it is safe to call from the middle of an
 // arbitrary translated function.
 void Audio_HLE_PollDeferred();
+// Deferred poll that delivers at most one due DMA block, and none while a mix is in flight (so it
+// never waits on the mix worker). For call boundaries inside long guest updates
+// (race_audio_pump.cpp). Returns the number of blocks delivered.
+int Audio_HLE_PollBetweenUpdates();
 bool OS_HLE_InterruptsEnabled() noexcept;
 extern "C" void OS_HLE_ProcessAlarmsDeferred(int maxToProcess);
 extern "C" void OS_HLE_BeginDeferredGuestCallbacks();
