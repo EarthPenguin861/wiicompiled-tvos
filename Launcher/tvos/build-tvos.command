@@ -104,7 +104,8 @@ while (($#)); do
         --parallel) parallel=${2:-}; shift 2 ;;
         --translated-slp) translated_slp=ON; shift ;;
         --pgo-generate) pgo=generate; shift ;;
-        --pgo-use) pgo=${2:-}; [[ -n "$pgo" ]] || fail "--pgo-use needs a .profdata file"; shift 2 ;;
+        --pgo-use) pgo=${2:-}; [[ -f "$pgo" ]] || fail "--pgo-use needs an existing .profdata file"
+                   [[ "$pgo" = /* ]] || pgo="$PWD/$pgo"; shift 2 ;;  # the compiler runs in the build dir
         --cmake) cmake_bin=${2:-}; shift 2 ;;
         --ninja) ninja_bin=${2:-}; shift 2 ;;
         --dotnet) dotnet_bin=${2:-}; shift 2 ;;
