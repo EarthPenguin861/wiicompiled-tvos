@@ -313,12 +313,11 @@ builds. The tvOS-specific pieces:
   the `translated_slp` input.
   The translated build uses `-O2`. Commit `07a36ee` tried `-O3`, and `086bb7a` reverted it after
   Apple TV HD measurements showed similar frame rates and longer game-thread times.
-- **Link order.** The tvOS executable is linked with `-order_file`
+- **Link order.** With the CMake cache option `MKW_TVOS_LINK_ORDER=ON` (off by default;
+  `build-tvos.command` does not pass it), the tvOS executable is linked with `-order_file`
   (`runtime/src/platform/tvos/WiiCompiled.order`), which places the functions a 2P race keeps busy
-  next to each other, game thread first, so more of them fit the Apple TV HD's instruction caches and
-  TLBs. It changes only where functions sit. Setting the CMake cache option `MKW_TVOS_LINK_ORDER=OFF`
-  in the native build directory turns it off (`build-tvos.command` does not pass it; a fresh build
-  directory starts with it on). To regenerate
+  next to each other, game thread first. It changes only where functions sit. On the Apple TV HD it
+  measured about 1 ms per frame slower than the default layout, so it stays off. To regenerate
   the list, record a profile (`MKW_SAMPLE_PROFILE`, below), copy its `Logs/profile-1234.bin` and
   `.txt` (1234 is the process ID) into the repository root, and run, from there,
   `python3 Launcher/tvos/make-order-file.py build-tvos/Products/WiiCompiled.app/WiiCompiled runtime/src/platform/tvos/WiiCompiled.order profile-1234`
@@ -334,6 +333,11 @@ builds. The tvOS-specific pieces:
      `--pgo-use pgo.profdata`. The workflow input `pgo: use` does this with the `.profraw` files
      attached to the `pgo-data` release.
   Functions the profile does not match (after code changes) are compiled as without it.
+- **ThinLTO.** `build-tvos.command --thin-lto` (CMake `-DMKW_TVOS_THIN_LTO=ON`, workflow input
+  `thin_lto`) compiles the translated code and the runtime to bitcode and optimizes them again when
+  the executable links, so small functions can be inlined across shard and runtime files. Code
+  generation then happens in the link, which takes longer and more memory. Aurora, Dawn and SDL are
+  not affected. It works with `--pgo-use`.
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
   sources. A small patch (`aurora-main/cmake/patches/apply-dawn-tvos-gpu-family.cmake`) makes Dawn
   query the GPU family on tvOS: the A8 is Metal family Apple2 and lacks base-vertex/base-instance

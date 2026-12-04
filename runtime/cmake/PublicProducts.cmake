@@ -126,10 +126,21 @@ elseif(MKW_PLATFORM_TVOS AND NOT MKW_TVOS_PGO STREQUAL "")
     message(STATUS "Profile-guided optimization with ${MKW_TVOS_PGO}")
 endif()
 
+# ThinLTO on tvOS (docs/building-tvos.md): the translated game code and the runtime are compiled to
+# bitcode and optimized again when the executable links, so a small function in one shard or runtime
+# file can be inlined into its callers in another. Aurora, Dawn and SDL stay ordinary objects.
+if(MKW_PLATFORM_TVOS)
+    option(MKW_TVOS_THIN_LTO "Optimize the tvOS game code and runtime across files with ThinLTO" OFF)
+endif()
+set(MKW_LTO_COMPILE_OPTIONS "")
+if(MKW_PLATFORM_TVOS AND MKW_TVOS_THIN_LTO)
+    set(MKW_LTO_COMPILE_OPTIONS -flto=thin)
+endif()
+
 function(mkw_apply_translated_compile_options target)
     target_compile_options(${target} PRIVATE
         -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_SLP_OPTION} -mllvm -hot-cold-split=true -w -pipe
-        ${MKW_PGO_COMPILE_OPTIONS})
+        ${MKW_PGO_COMPILE_OPTIONS} ${MKW_LTO_COMPILE_OPTIONS})
 endfunction()
 
 # Translated shard TUs are the memory-hungry compiles; everything else in the build is
@@ -167,8 +178,8 @@ if(MKW_RUNTIME_USE_PREBUILT)
     file(CONFIGURE OUTPUT "${MKW_RUNTIME_PREBUILT_STAMP}" CONTENT "${MKW_NP_RUNTIME_FINGERPRINT}\n")
 else()
     mkw_add_runtime_library(mkw_runtime_common OBJECT ${SOURCES})
-    if(MKW_PGO_COMPILE_OPTIONS)
-        target_compile_options(mkw_runtime_common PRIVATE ${MKW_PGO_COMPILE_OPTIONS})
+    if(MKW_PGO_COMPILE_OPTIONS OR MKW_LTO_COMPILE_OPTIONS)
+        target_compile_options(mkw_runtime_common PRIVATE ${MKW_PGO_COMPILE_OPTIONS} ${MKW_LTO_COMPILE_OPTIONS})
     endif()
     if(MKW_PGO_GENERATE)
         # Lets runtime/src/platform/tvos/pgo_profile_tvos.cpp write the counters mid-race.
@@ -409,13 +420,18 @@ mkw_configure_product(WiiCompiled)
 mkw_add_product_icon(WiiCompiled)
 if(MKW_PLATFORM_TVOS)
     mkw_configure_tvos_bundle(WiiCompiled "WiiCompiled" "${MKW_TVOS_BUNDLE_IDENTIFIER}")
-    # Lay out the functions a 2P race keeps busy next to each other (game thread first), so the
-    # Apple TV HD's instruction caches and TLBs cover more of them. Link layout only: no code changes.
-    # Regenerate with Launcher/tvos/make-order-file.py from a sampling profile (docs/building-tvos.md).
     if(MKW_PGO_GENERATE)
         # Links the profile runtime (libclang_rt.profile_tvos.a) that keeps the counters.
         target_link_options(WiiCompiled PRIVATE -fprofile-instr-generate)
     endif()
+    if(MKW_TVOS_THIN_LTO)
+        # Code generation for the bitcode happens in the link, so the backend options the translated
+        # code was compiled with must be given to the linker as well.
+        target_link_options(WiiCompiled PRIVATE -flto=thin "LINKER:-mllvm,-hot-cold-split=true")
+    endif()
+    # Lays out the functions a 2P race keeps busy next to each other (game thread first). Link layout
+    # only; off because it measured ~1 ms per frame slower on the Apple TV HD (docs/building-tvos.md).
+    # Regenerate with Launcher/tvos/make-order-file.py from a sampling profile.
     option(MKW_TVOS_LINK_ORDER "Order the tvOS executable's hot functions from WiiCompiled.order" OFF)
     if(MKW_TVOS_LINK_ORDER)
         set(MKW_TVOS_ORDER_FILE "${MKW_RUNTIME_SOURCE_DIR}/src/platform/tvos/WiiCompiled.order")
