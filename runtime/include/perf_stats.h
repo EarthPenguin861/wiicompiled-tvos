@@ -32,7 +32,6 @@ enum class Counter : uint8_t {
     DlScanMiss,        // not cached
     DlScanCacheClear,  // the map was full and was cleared
     DispatchMemoMiss,  // indirect-call memo misses (FindRawByAddressPtr)
-    AudioUpdatePump,   // audio DMA blocks delivered between race update steps (race_audio_pump.cpp)
     Count
 };
 

@@ -33,31 +33,6 @@ constexpr int kMaxBlocksPerTick = 4;
 // Backlog (in blocks) tolerated before a catch-up block waits on an in-flight mix.
 constexpr double kMaxDeferredBlocks = 2.0;
 
-// nw4r::snd::detail::SoundThread's message queue: SoundThread::GetInstance() is 0x802ECEB0, the
-// queue is at +0x320 and its four message slots at +0x340 (SoundThread::Create). Each AI callback
-// sends it one message without blocking (SoundThread::AxCallbackFunc); a send to a full queue drops
-// that sound frame, and the music falls behind.
-const uint32_t kSoundThreadQueueAddr = MKW_GADDR(802ED1D0);
-const uint32_t kSoundThreadQueueSlotsAddr = MKW_GADDR(802ED1F0);
-constexpr uint32_t kSoundThreadQueueCapacity = 4;
-constexpr int kSoundThreadQueueSlotsLeftForOtherPolls = 2;
-
-// Free message slots in SoundThread's queue, or -1 when it is not set up (before SoundThread::Create)
-// or does not look like that queue (then Audio_HLE_PollBetweenUpdates delivers nothing); the
-// OSMessageQueue offsets match os_internal.h.
-int SoundThreadQueueFree()
-{
-    uint32_t slots = 0;
-    uint32_t capacity = 0;
-    uint32_t used = 0;
-    if (!Memory::TryRead32(kSoundThreadQueueAddr + 0x10u, slots) || slots != kSoundThreadQueueSlotsAddr ||
-        !Memory::TryRead32(kSoundThreadQueueAddr + 0x14u, capacity) || capacity != kSoundThreadQueueCapacity ||
-        !Memory::TryRead32(kSoundThreadQueueAddr + 0x1Cu, used) || used > capacity) {
-        return -1;
-    }
-    return static_cast<int>(capacity - used);
-}
-
 struct AIDmaState {
     std::mutex mutex;
     uint32_t startAddr = 0;
@@ -436,12 +411,9 @@ private:
 };
 } // namespace
 
-namespace {
-
 // Each delivered block runs the AI DMA callback and deferred AX task callbacks before the
 // next block, preserving the SoundThread/DSP interleave order real hardware provides.
-// Delivers at most maxBlocks blocks and returns how many it delivered.
-int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
+void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
 {
     uint32_t startAddr = 0;
     uint32_t length = 0;
@@ -462,14 +434,14 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
             // retain elapsed time here rather than recursively entering the singleton AI/AX device.
             g_ai.accumulatorSeconds += static_cast<double>(deltaMicros) / 1'000'000.0;
             if (g_ai.tickActive) {
-                return 0;
+                return;
             }
             g_ai.tickActive = true;
         }
     }
 
     if (!enabled || startAddr == 0 || length == 0 || sampleRate == 0) {
-        return 0;
+        return;
     }
 
     // Resets tickActive on early return; the normal exit path disarms this and clears the
@@ -489,7 +461,7 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
     const double bytesPerSecond = static_cast<double>(sampleRate) * kAudioChannels * kBytesPerSample;
     const double blockDuration = static_cast<double>(length) / bytesPerSecond;
     if (blockDuration <= 0.0) {
-        return 0;
+        return;
     }
 
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
@@ -533,7 +505,7 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
                     ReportAudioProblem("Audio", "failed to read DMA buffer; disabling audio DMA");
                 }
                 g_ai.enabled = false;
-                return blocksCompleted;
+                return;
             }
         }
 
@@ -566,7 +538,7 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
             g_ai.bytesLeft = g_ai.length;
         }
 
-        if (++blocksCompleted >= maxBlocks) {
+        if (++blocksCompleted >= kMaxBlocksPerTick) {
             break;
         }
     }
@@ -582,14 +554,6 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
         g_ai.tickActive = false;
         activeTickReset.armed = false;
     }
-    return blocksCompleted;
-}
-
-} // namespace
-
-void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
-{
-    TickAudioBlocks(ctx, deltaMicros, kMaxBlocksPerTick);
 }
 
 namespace {
@@ -644,31 +608,4 @@ void Audio_HLE_PollDeferred()
         throw;
     }
     OS_HLE_EndDeferredGuestCallbacks();
-}
-
-int Audio_HLE_PollBetweenUpdates()
-{
-    // Not while interrupts are off (no AI interrupt would be taken there either), and not while a
-    // mix is in flight: the block would first wait for it in JoinMixWorker, the wait this poll is
-    // meant to take off the game thread. SoundThread cannot run before the game thread next blocks,
-    // and the other deferred polls deliver without looking at its queue (a PCM gap would be worse
-    // than a lost sound frame there), so this one leaves them two of its four slots.
-    if (!OS_HLE_InterruptsEnabled() || AxDspHle::MixWorkerBusy() ||
-        SoundThreadQueueFree() < kSoundThreadQueueSlotsLeftForOtherPolls + 1) {
-        return 0;
-    }
-
-    GuestInterruptCallbackContext interrupt;
-    CpuContext* cpu = interrupt.get();
-
-    OS_HLE_BeginDeferredGuestCallbacks();
-    int delivered = 0;
-    try {
-        delivered = TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), 1);
-    } catch (...) {
-        OS_HLE_EndDeferredGuestCallbacks();
-        throw;
-    }
-    OS_HLE_EndDeferredGuestCallbacks();
-    return delivered;
 }
