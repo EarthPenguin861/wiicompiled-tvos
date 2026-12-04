@@ -80,6 +80,8 @@ struct RuntimeUserConfig {
     // Apple TV: what the first-generation Siri Remote is to the game, "gamecube" (buttons and a
     // tilt wheel on GameCube port 1) or "wiimote" (a virtual Wii Remote with a tilt pointer).
     std::optional<std::string> siriRemote;
+    // Apple TV: the Siri Remote wheel's steering sensitivity, 1..10 (see platform/siri_remote.h).
+    std::optional<int32_t> siriRemoteSteering;
     // [remote] url and token: a game server on the local network that holds disc files the
     // device does not keep and a copy of the saves (see remote_store.h).
     std::optional<std::string> remoteUrl;
@@ -536,6 +538,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     config.wiiRumble = FindConfigValue<bool>(document, "controller", "wii_rumble");
     config.siriRemote = FindConfigValue<std::string>(document, "controller", "siri_remote");
+    if (const auto value = FindConfigInt(document, "controller", "siri_remote_steering"); value && *value >= 1 && *value <= 10) {
+        config.siriRemoteSteering = *value;
+    }
     config.remoteUrl = FindConfigValue<std::string>(document, "remote", "url");
     config.remoteToken = FindConfigValue<std::string>(document, "remote", "token");
     config.steamInputOverride = FindConfigValue<bool>(document, "controller", "steam_input_override");
@@ -1014,6 +1019,16 @@ inline bool AttenuateMusicWhenMediaPlays(bool fallback = false) {
 // Apple TV: "gamecube" or "wiimote" (see RuntimeUserConfig::siriRemote); empty when not set.
 inline std::string SiriRemoteMode(std::string fallback = "") {
     return Get().siriRemote.value_or(std::move(fallback));
+}
+
+// Apple TV: the Siri Remote wheel's steering sensitivity, 1..10 ([controller] siri_remote_steering).
+inline int32_t SiriRemoteSteering(int32_t fallback) {
+    return Get().siriRemoteSteering.value_or(fallback);
+}
+
+inline bool SetSiriRemoteSteering(int32_t value) {
+    Mutable().siriRemoteSteering = value;
+    return WriteSetting("controller", "siri_remote_steering", std::to_string(value));
 }
 
 // [remote] url ("http://host:port") of the local game server; empty when there is none.

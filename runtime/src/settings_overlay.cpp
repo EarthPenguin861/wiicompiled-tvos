@@ -1063,8 +1063,40 @@ void DrawPlayerRow(uint32_t port) {
     ImGui::PopID();
 }
 
+#if MKW_HOST_TVOS
+// The Siri Remote wheel's steering sensitivity (platform/siri_remote.h).
+void DrawSiriRemoteSettings() {
+    ImGui::SeparatorText("Siri Remote");
+    if (SiriRemote::WiimoteMode()) {
+        ImGui::TextDisabled("Wii Remote mode: the game steers from its own motion sensing.");
+        return;
+    }
+    int steering = SiriRemote::Steering();
+    ImGui::SetNextItemWidth(160.0f);
+    ImGui::BeginDisabled(SiriRemote::SteeringLockOverridden());
+    if (ImGui::SliderInt("Steering sensitivity", &steering, SiriRemote::kMinSteering, SiriRemote::kMaxSteering,
+                         "%d", ImGuiSliderFlags_AlwaysClamp)) {
+        SiriRemote::SetSteering(steering);
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("How far you turn the remote for a full turn. Lower is calmer steering.");
+    }
+    if (SiriRemote::SteeringLockOverridden()) {
+        ImGui::TextDisabled("Set by MKW_SIRI_REMOTE_LOCK for this launch.");
+    } else {
+        ImGui::TextDisabled("Full turn at %d degrees of tilt (default level %d).",
+                            SiriRemote::SteeringLockDegrees(steering), SiriRemote::kDefaultSteering);
+    }
+}
+#endif
+
 void DrawControllerSettings() {
     ImGui::Dummy(ImVec2(kControllerMenuWidth, 0.0f));
+#if MKW_HOST_TVOS
+    DrawSiriRemoteSettings();
+    ImGui::Spacing();
+#endif
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         DrawPlayerRow(port);
     }

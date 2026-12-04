@@ -35,10 +35,29 @@ class RemoteHost;
 //                                   the wheel again
 // A remote resting on its side never takes over: the wheel needs the click.
 //
-// MKW_SIRI_REMOTE=0 turns it off; MKW_SIRI_REMOTE_LOCK (degrees of tilt for full lock, default
-// 60), MKW_SIRI_REMOTE_DEADZONE (degrees, default 6), MKW_SIRI_REMOTE_SHAKE (g, default 1.3) and
-// MKW_SIRI_REMOTE_INVERT=1 tune it.
+// How far it must be turned for full lock is the steering sensitivity, 1 to 10, chosen in the
+// settings bar (Controller settings) and saved as [controller] siri_remote_steering: level L is full
+// lock at 100 - 5 * L degrees of tilt (level 9 = 55 degrees, the old fixed value; the default 6 =
+// 70 degrees). It applies at once, also in the middle of a race.
+//
+// MKW_SIRI_REMOTE=0 turns it off; MKW_SIRI_REMOTE_LOCK (degrees of tilt for full lock; replaces the
+// sensitivity level while set), MKW_SIRI_REMOTE_DEADZONE (degrees, default 5), MKW_SIRI_REMOTE_SHAKE
+// (g, default 1.3) and MKW_SIRI_REMOTE_INVERT=1 tune it.
 namespace SiriRemote {
+
+// Steering sensitivity levels for the wheel (see above).
+constexpr int kMinSteering = 1;
+constexpr int kMaxSteering = 10;
+constexpr int kDefaultSteering = 6;
+int Steering() noexcept;
+// Clamps the level, applies it from the next read and saves it to Config.toml.
+void SetSteering(int level) noexcept;
+// Degrees of tilt for full lock at a level.
+constexpr int SteeringLockDegrees(int level) noexcept {
+    return 100 - 5 * (level < kMinSteering ? kMinSteering : level > kMaxSteering ? kMaxSteering : level);
+}
+// True while MKW_SIRI_REMOTE_LOCK replaces the level.
+bool SteeringLockOverridden() noexcept;
 
 // One poll of the remote and the controllers around it (src/platform/tvos/siri_remote_tvos.mm).
 struct Sample {

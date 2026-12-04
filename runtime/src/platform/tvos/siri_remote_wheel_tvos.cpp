@@ -10,6 +10,7 @@
 #include "guest_abi/guest_region.h"
 #include "input_bindings.h"
 #include "memory.h"
+#include "runtime_config.h"
 #include "runtime_log.h"
 
 #include <SDL3/SDL_events.h>
@@ -18,6 +19,7 @@
 #include <dolphin/pad.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -49,7 +51,7 @@ constexpr int kSwipeGapReads = 1;
 
 struct Settings {
     bool enabled = true;
-    float lockDegrees = 55.0f;
+    float lockOverride = 0.0f;    // MKW_SIRI_REMOTE_LOCK; 0 when the sensitivity level applies
     float deadzoneDegrees = 5.0f;
     float shakeG = 1.3f;
     bool invert = false;
@@ -75,13 +77,28 @@ const Settings& GetSettings() {
     static const Settings settings = [] {
         Settings s;
         s.enabled = EnvFlag("MKW_SIRI_REMOTE", true);
-        s.lockDegrees = EnvFloat("MKW_SIRI_REMOTE_LOCK", 55.0f, 10.0f, 120.0f);
+        s.lockOverride = EnvFloat("MKW_SIRI_REMOTE_LOCK", 0.0f, 10.0f, 120.0f);
         s.deadzoneDegrees = EnvFloat("MKW_SIRI_REMOTE_DEADZONE", 5.0f, 0.0f, 30.0f);
         s.shakeG = EnvFloat("MKW_SIRI_REMOTE_SHAKE", 1.3f, 0.3f, 5.0f);
         s.invert = EnvFlag("MKW_SIRI_REMOTE_INVERT", false);
         return s;
     }();
     return settings;
+}
+
+// The steering sensitivity level (platform/siri_remote.h); read on every PADRead, set from the
+// settings bar.
+std::atomic<int>& SteeringLevel() {
+    static std::atomic<int> level{std::clamp(
+        static_cast<int>(RuntimeConfigFile::SiriRemoteSteering(kDefaultSteering)), kMinSteering, kMaxSteering)};
+    return level;
+}
+
+float LockDegrees(const Settings& settings) noexcept {
+    if (settings.lockOverride > 0.0f) {
+        return settings.lockOverride;
+    }
+    return static_cast<float>(SteeringLockDegrees(SteeringLevel().load(std::memory_order_relaxed)));
 }
 
 using Clock = std::chrono::steady_clock;
@@ -153,7 +170,7 @@ float SteeringDegrees(const Sample& sample, float side) noexcept {
 
 int8_t StickFromDegrees(float degrees, const Settings& settings) noexcept {
     const float magnitude = std::max(0.0f, std::fabs(degrees) - settings.deadzoneDegrees);
-    const float span = std::max(1.0f, settings.lockDegrees - settings.deadzoneDegrees);
+    const float span = std::max(1.0f, LockDegrees(settings) - settings.deadzoneDegrees);
     const float amount = std::min(1.0f, magnitude / span);
     return static_cast<int8_t>(std::lround((degrees < 0.0f ? -amount : amount) * 127.0f));
 }
@@ -370,6 +387,20 @@ int RaceStageNow() noexcept {
     } catch (...) {
         return -1;
     }
+}
+
+int Steering() noexcept {
+    return SteeringLevel().load(std::memory_order_relaxed);
+}
+
+void SetSteering(int level) noexcept {
+    level = std::clamp(level, kMinSteering, kMaxSteering);
+    SteeringLevel().store(level, std::memory_order_relaxed);
+    RuntimeConfigFile::SetSiriRemoteSteering(level);
+}
+
+bool SteeringLockOverridden() noexcept {
+    return GetSettings().lockOverride > 0.0f;
 }
 
 void Apply(PADStatus* statuses) noexcept {
