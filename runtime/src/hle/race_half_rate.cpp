@@ -7,26 +7,38 @@
 // -> GameScene::SetFramerate). A host that cannot draw 60 frames per second in the 60 fps mode runs
 // the race in slow motion; the 30 fps mode needs only half as many drawn frames for the same game
 // speed.
+//
+// The setting is read each time a race is set up, so a change in the settings bar applies from the
+// next race. It is on by default on the Apple TV, where the 60 fps mode cannot hold 60 frames.
+
+#include "race_half_rate.h"
 
 #include "abi_bridge.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "platform/apple_target.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 
 namespace {
 
-bool ForceRace30Fps() {
-    static const bool enabled = [] {
-        // [video] race_30fps in the config file (off by default); MKW_RACE_30FPS=0/1 overrides it.
-        const char* value = std::getenv("MKW_RACE_30FPS");
-        return value != nullptr ? std::strcmp(value, "0") != 0 : RuntimeConfigFile::Race30FpsEnabled(false);
-    }();
+constexpr bool kDefaultEnabled = MKW_HOST_TVOS;
+
+std::atomic<bool>& Race30Fps() {
+    // MKW_RACE_30FPS=0/1 overrides [video] race_30fps for this launch; the settings bar can still
+    // change it afterwards.
+    static std::atomic<bool> enabled{[] {
+        if (const char* value = std::getenv("MKW_RACE_30FPS"); value != nullptr && value[0] != '\0') {
+            return std::strcmp(value, "0") != 0;
+        }
+        return RuntimeConfigFile::Race30FpsEnabled(kDefaultEnabled);
+    }()};
     return enabled;
 }
 
@@ -34,6 +46,19 @@ bool ForceRace30Fps() {
 int g_raceInitDepth = 0;
 
 } // namespace
+
+namespace RaceHalfRate {
+
+bool Enabled() {
+    return Race30Fps().load(std::memory_order_relaxed);
+}
+
+void SetEnabled(bool enabled) {
+    Race30Fps().store(enabled, std::memory_order_relaxed);
+    RuntimeConfigFile::SetRace30FpsEnabled(enabled);
+}
+
+} // namespace RaceHalfRate
 
 // RaceScene::CreateAndInitInstances
 extern "C" void RaceScene_CreateAndInitInstances_80554208(CpuContext* ctx) {
@@ -49,7 +74,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80554208, RaceScene_CreateAndInitInstances_80554208
 // GameScene::SetFramerate(bool is30Fps)
 extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
     MKW_GUEST_NEXT(8051AF84)(ctx);
-    if (g_raceInitDepth == 0 || !ForceRace30Fps()) {
+    if (g_raceInitDepth == 0 || !RaceHalfRate::Enabled()) {
         return;
     }
     // What the function itself stores for is30Fps = true: the flag in the RKSystem instance and

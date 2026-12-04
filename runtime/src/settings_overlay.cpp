@@ -8,6 +8,7 @@
 #include "motion_trick.h"
 #include "game_graphics_options.h"
 #include "music_attenuation.h"
+#include "race_half_rate.h"
 #include "render_toggles.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
@@ -1244,6 +1245,12 @@ void DrawGraphicsSettings() {
         RenderToggles::SetParticlesEnabled(particles);
     }
     ImGui::TextDisabled("Kart shadows and effects like boost flames and drift sparks. Off is faster.");
+    bool race30Fps = RaceHalfRate::Enabled();
+    if (ImGui::Checkbox("30 fps races", &race30Fps)) {
+        RaceHalfRate::SetEnabled(race30Fps);
+    }
+    ImGui::TextDisabled("1-2 player races use the Wii's own 3-4 player mode: two game steps per drawn frame.\n"
+                        "The race runs closer to real speed but looks less smooth. Applies from the next race.");
     ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
         "Windowed",

@@ -355,6 +355,9 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
 - `MKW_AX_VOICE_CAP=<1..100>` (or `[audio] voice_cap_percent`) lowers AX's DSP-cycle budget to
   that share of the game's own, so AX stops its lowest-priority voices sooner (the Wii's own voice
   culling). 100, the default, leaves it untouched.
+- `MKW_RACE_30FPS=0/1` overrides the "30 fps races" setting (`[video] race_30fps`, on by default on
+  the Apple TV) for that launch. With it on, one- and two-player races use the game's own 3-4 player
+  mode, two game updates per drawn frame, so the race runs nearer real speed at fewer drawn frames.
 - `MKW_MATH_NATIVES=0` turns off the native `PSMTXConcat` / `PSMTXMultVec`
   (`runtime/src/hle/math_natives.cpp`); `verify` checks every call against the translation instead
   of only the first 4096.

@@ -976,9 +976,15 @@ inline bool GxOverlapEnabled(bool fallback) {
 }
 
 // [video] race_30fps: one- and two-player races in the game's own 30 fps mode (two game updates
-// per drawn frame), for hosts too slow to draw 60 frames per second. Not in the default file.
+// per drawn frame), for hosts too slow to draw 60 frames per second. Not in the default file; the
+// fallback is per platform (on for the Apple TV). Chosen in the settings bar.
 inline bool Race30FpsEnabled(bool fallback = false) {
     return Get().race30Fps.value_or(fallback);
+}
+
+inline bool SetRace30FpsEnabled(bool value) {
+    Mutable().race30Fps = value;
+    return WriteSetting("video", "race_30fps", value ? "true" : "false");
 }
 
 // Whether background music should duck automatically for other media playback.
