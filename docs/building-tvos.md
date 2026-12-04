@@ -317,8 +317,9 @@ builds. The tvOS-specific pieces:
   (`runtime/src/platform/tvos/WiiCompiled.order`), which places the functions a 2P race keeps busy
   next to each other, game thread first, so more of them fit the Apple TV HD's instruction caches and
   TLBs. It changes only where functions sit. `-DMKW_TVOS_LINK_ORDER=OFF` turns it off. To regenerate
-  the list, record a profile (`MKW_SAMPLE_PROFILE`, below) and run
-  `python3 Launcher/tvos/make-order-file.py WiiCompiled.app/WiiCompiled WiiCompiled.order Logs/profile-<pid>`.
+  the list, record a profile (`MKW_SAMPLE_PROFILE`, below) and run, from the repository root,
+  `python3 Launcher/tvos/make-order-file.py WiiCompiled.app/WiiCompiled runtime/src/platform/tvos/WiiCompiled.order Logs/profile-<pid>`
+  with the exact `WiiCompiled` executable that recorded the profile (profiles carry no build ID).
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
   sources. A small patch (`aurora-main/cmake/patches/apply-dawn-tvos-gpu-family.cmake`) makes Dawn
   query the GPU family on tvOS: the A8 is Metal family Apple2 and lacks base-vertex/base-instance
