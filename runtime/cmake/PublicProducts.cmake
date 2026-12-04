@@ -416,7 +416,7 @@ if(MKW_PLATFORM_TVOS)
         # Links the profile runtime (libclang_rt.profile_tvos.a) that keeps the counters.
         target_link_options(WiiCompiled PRIVATE -fprofile-instr-generate)
     endif()
-    option(MKW_TVOS_LINK_ORDER "Order the tvOS executable's hot functions from WiiCompiled.order" ON)
+    option(MKW_TVOS_LINK_ORDER "Order the tvOS executable's hot functions from WiiCompiled.order" OFF)
     if(MKW_TVOS_LINK_ORDER)
         set(MKW_TVOS_ORDER_FILE "${MKW_RUNTIME_SOURCE_DIR}/src/platform/tvos/WiiCompiled.order")
         target_link_options(WiiCompiled PRIVATE "LINKER:-order_file,${MKW_TVOS_ORDER_FILE}")
