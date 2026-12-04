@@ -154,6 +154,7 @@ struct State {
     int swipeGapLeft = 0;
     SDL_Scancode overlayKey = SDL_SCANCODE_UNKNOWN; // arrow key a swipe holds down in the settings bar
     SDL_Scancode suppressedKey = SDL_SCANCODE_UNKNOWN; // a swipe's arrow SDL already sent (not repeated)
+    bool releasePending = false;  // the queue refused overlayKey's release; it is retried first
 };
 
 State g_state;
@@ -273,6 +274,16 @@ bool SameSwipe(Uint64 stamp, Uint64 now, SDL_Scancode code) noexcept {
            now - (stamp & ~Uint64{0xFF}) < kSwipeDedupeNs;
 }
 
+// A short trace of the arrows in the settings bar, for telling which path a real remote's swipes
+// take (SDL's from UIKit, ours from the touch surface, or both).
+std::atomic<int> g_arrowTraceLeft{80};
+void TraceArrow(const char* what, SDL_Scancode code) noexcept {
+    if (g_arrowTraceLeft.fetch_sub(1, std::memory_order_relaxed) > 0) {
+        RT_LOGF("siri-remote", "settings bar arrow %s %s at %llu ms\n", what, SDL_GetScancodeName(code),
+                static_cast<unsigned long long>(SDL_GetTicksNS() / 1000000));
+    }
+}
+
 struct ChainedFilter {
     SDL_EventFilter filter = nullptr;
     void* userdata = nullptr;
@@ -284,6 +295,10 @@ ChainedFilter g_previousFilter;
 // swipe would then move two steps; SDL's arrow is dropped when one of ours just went out, and ours
 // is skipped when SDL's came first (SendOverlayKey). Arrows of other keyboards pass.
 bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
+    const auto* previous = static_cast<const ChainedFilter*>(userdata);
+    const auto passPrevious = [previous, event] {
+        return previous->filter == nullptr || previous->filter(previous->userdata, event);
+    };
     if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 && IsArrow(event->key.scancode) &&
         g_overlaySwipes.load(std::memory_order_relaxed)) {
         const SDL_Scancode code = event->key.scancode;
@@ -294,14 +309,20 @@ bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
             // press is not recorded as SDL's, so neither can cancel a later swipe.
             g_lastSwipeArrow.compare_exchange_strong(ours, 0, std::memory_order_relaxed);
             g_droppedNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
+            TraceArrow("from SDL dropped (ours came first)", code);
             return false;
         }
+        if (!passPrevious()) {
+            return false;
+        }
+        TraceArrow("from SDL", code);
         g_lastNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
         // A press of the marked arrow that passes owns the next release of that key.
         Uint64 dropped = g_droppedNativeArrow.load(std::memory_order_relaxed);
         if (dropped != 0 && static_cast<SDL_Scancode>(dropped & 0xFF) == code) {
             g_droppedNativeArrow.compare_exchange_strong(dropped, 0, std::memory_order_relaxed);
         }
+        return true;
     } else if (event->type == SDL_EVENT_KEY_UP && event->key.which == 0 && IsArrow(event->key.scancode)) {
         Uint64 dropped = g_droppedNativeArrow.load(std::memory_order_relaxed);
         if (SameSwipe(dropped, SDL_GetTicksNS(), event->key.scancode) &&
@@ -309,8 +330,7 @@ bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
             return false;
         }
     }
-    const auto* previous = static_cast<const ChainedFilter*>(userdata);
-    return previous->filter == nullptr || previous->filter(previous->userdata, event);
+    return passPrevious();
 }
 
 void InstallSwipeArrowFilter() noexcept {
@@ -329,28 +349,6 @@ void InstallSwipeArrowFilter() noexcept {
 // way a swipe sends a D-pad press to the game's menus. Dear ImGui's SDL3 backend drops key events
 // that name no window of its own, so the events carry the game window's ID.
 void SendOverlayKey(SDL_Scancode key) noexcept {
-    if (key != g_state.suppressedKey) {
-        g_state.suppressedKey = SDL_SCANCODE_UNKNOWN;
-    } else if (key != SDL_SCANCODE_UNKNOWN) {
-        // The rest of a press SDL already sent for this swipe.
-        key = SDL_SCANCODE_UNKNOWN;
-    }
-    if (key == g_state.overlayKey) {
-        return;
-    }
-    if (key != SDL_SCANCODE_UNKNOWN) {
-        Uint64 native = g_lastNativeArrow.load(std::memory_order_relaxed);
-        if (SameSwipe(native, SDL_GetTicksNS(), key)) {
-            // SDL already sent this swipe: the two pair up (each cancels at most one of the other
-            // path's), and ours is skipped while this swipe holds it.
-            g_lastNativeArrow.compare_exchange_strong(native, 0, std::memory_order_relaxed);
-            g_state.suppressedKey = key;
-            key = SDL_SCANCODE_UNKNOWN;
-            if (key == g_state.overlayKey) {
-                return;
-            }
-        }
-    }
     SDL_Window* window = aurora_get_window();
     if (window == nullptr) {
         window = SDL_GetKeyboardFocus();
@@ -367,15 +365,48 @@ void SendOverlayKey(SDL_Scancode key) noexcept {
         event.key.down = down;
         return SDL_PushEvent(&event);
     };
+    if (g_state.releasePending) {
+        // The queue refused this release before: send it before anything else.
+        if (!push(g_state.overlayKey, false)) {
+            return;
+        }
+        g_state.overlayKey = SDL_SCANCODE_UNKNOWN;
+        g_state.releasePending = false;
+    }
+    if (key != g_state.suppressedKey) {
+        g_state.suppressedKey = SDL_SCANCODE_UNKNOWN;
+    } else if (key != SDL_SCANCODE_UNKNOWN) {
+        // The rest of a press SDL already sent for this swipe.
+        key = SDL_SCANCODE_UNKNOWN;
+    }
+    if (key == g_state.overlayKey) {
+        return;
+    }
+    if (key != SDL_SCANCODE_UNKNOWN) {
+        Uint64 native = g_lastNativeArrow.load(std::memory_order_relaxed);
+        if (SameSwipe(native, SDL_GetTicksNS(), key)) {
+            // SDL already sent this swipe: the two pair up (each cancels at most one of the other
+            // path's), and ours is skipped while this swipe holds it.
+            g_lastNativeArrow.compare_exchange_strong(native, 0, std::memory_order_relaxed);
+            g_state.suppressedKey = key;
+            TraceArrow("from the touch surface skipped (SDL's came first)", key);
+            key = SDL_SCANCODE_UNKNOWN;
+            if (key == g_state.overlayKey) {
+                return;
+            }
+        }
+    }
     if (g_state.overlayKey != SDL_SCANCODE_UNKNOWN) {
         if (!push(g_state.overlayKey, false)) {
-            return; // the queue refused the release: keep it held and retry on the next read
+            g_state.releasePending = true; // retried first on the next read
+            return;
         }
         g_state.overlayKey = SDL_SCANCODE_UNKNOWN;
     }
     if (key != SDL_SCANCODE_UNKNOWN && push(key, true)) {
         g_lastSwipeArrow.store(ArrowStamp(SDL_GetTicksNS(), key), std::memory_order_relaxed);
         g_state.overlayKey = key;
+        TraceArrow("from the touch surface", key);
     }
 }
 
@@ -589,6 +620,11 @@ void Apply(PADStatus* statuses) noexcept {
     const bool overlaySwipes = sample.remote && InputBindings::InputBlocked();
     if (overlaySwipes) {
         InstallSwipeArrowFilter();
+    }
+    if (!overlaySwipes && g_overlaySwipes.load(std::memory_order_relaxed)) {
+        // The bar closed: a press of this opening must not pair with a swipe of the next one.
+        g_lastSwipeArrow.store(0, std::memory_order_relaxed);
+        g_lastNativeArrow.store(0, std::memory_order_relaxed);
     }
     g_overlaySwipes.store(overlaySwipes, std::memory_order_relaxed);
     if (overlaySwipes) {
