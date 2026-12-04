@@ -656,17 +656,28 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-    std::ofstream output(path, std::ios::trunc);
+    // Write a sibling file and swap it in, so a failed write (a full disk, say) leaves the old file
+    // whole instead of a truncated one that would lose unrelated settings and paths.
+    auto temporary = path;
+    temporary += ".tmp";
+    std::ofstream output(temporary, std::ios::trunc);
     if (!output) {
-        std::cerr << "[runtime-config] Unable to write " << PathToUtf8(path) << std::endl;
+        std::cerr << "[runtime-config] Unable to write " << PathToUtf8(temporary) << std::endl;
         return false;
     }
     output << *updated;
-    // Close before checking, so a failure while flushing the buffered text (a full disk, say) is
-    // caught too.
+    // Close before checking, so a failure while flushing the buffered text is caught too.
     output.close();
     if (output.fail()) {
         std::cerr << "[runtime-config] Unable to save " << PathToUtf8(path) << std::endl;
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+    std::filesystem::rename(temporary, path, ec);
+    if (ec) {
+        std::cerr << "[runtime-config] Unable to replace " << PathToUtf8(path) << ": " << ec.message()
+                  << std::endl;
+        std::filesystem::remove(temporary, ec);
         return false;
     }
 #if MKW_HOST_TVOS
