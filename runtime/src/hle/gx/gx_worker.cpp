@@ -428,10 +428,13 @@ void Start() {
     const char* wakeEach = std::getenv("MKW_GX_WAKE_EACH");
     g_wakeEachRecord = wakeEach != nullptr && std::strcmp(wakeEach, "0") != 0;
     if (const char* publish = std::getenv("MKW_GX_PUBLISH_BYTES"); publish != nullptr) {
-        const unsigned long bytes = std::strtoul(publish, nullptr, 10);
-        if (bytes >= 256 && bytes <= 65536) {
+        char* end = nullptr;
+        const unsigned long bytes = std::strtoul(publish, &end, 10);
+        if (end != publish && *end == '\0' && bytes >= 256 && bytes <= 65536) {
             g_publishBytes = bytes;
             RT_LOGF(RT_TAG_GX, "GX worker publishes every %lu bytes\n", bytes);
+        } else {
+            RT_LOGF(RT_TAG_GX, "ignoring MKW_GX_PUBLISH_BYTES=%s (want 256..65536)\n", publish);
         }
     }
     g_stop.store(false, std::memory_order_relaxed);
