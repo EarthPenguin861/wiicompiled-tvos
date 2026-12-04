@@ -10,10 +10,8 @@
 // update, the scene calc and the race model draw, where an AI interrupt could arrive on hardware
 // too, so its mix runs on the other core while the game thread keeps going. A block is delivered
 // only when that cannot make anything wait (Audio_HLE_PollBetweenUpdates: no mix in flight) and
-// when SoundThread's message queue has room: the callback queues one SoundThread frame, and
-// SoundThread only runs once the game thread next blocks. Its queue holds 4 messages
-// (nw4r::snd::detail::SoundThread::MSG_QUEUE_CAPACITY); a send to a full queue drops that sound
-// frame, which would slow the music. The two SoundThread wrappers count the frames queued.
+// SoundThread's message queue has room: each block's callback queues one SoundThread frame, and
+// SoundThread only runs once the game thread next blocks.
 //
 // MKW_AUDIO_UPDATE_PUMP=0 turns the delivery off (for A/B).
 
@@ -23,20 +21,11 @@
 #include "hle_stubs.h"
 #include "perf_stats.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 
 namespace {
-
-// SoundThread frames queued and not yet processed: incremented per AX callback
-// (SoundThread::AxCallbackFunc sends one message), decremented per SoundThread::FrameProcess.
-// Clamped to the queue's capacity, so a send the full queue dropped cannot leave it high.
-constexpr int kSoundQueueCapacity = 4;
-// Leave two free messages for the other pumps (GX sync, VI pacing), which do not check.
-constexpr int kMaxQueuedForPump = 1;
-std::atomic<int> g_soundFramesQueued{0};
 
 bool PumpEnabled() {
     static const bool enabled = [] {
@@ -60,37 +49,12 @@ void PumpAudio() {
         return;
     }
     nextCheck = now + std::chrono::milliseconds(1);
-    if (g_soundFramesQueued.load(std::memory_order_relaxed) > kMaxQueuedForPump) {
-        return;
-    }
     if (const int delivered = Audio_HLE_PollBetweenUpdates(); delivered > 0) {
         PerfStats::AddCount(PerfStats::Counter::AudioUpdatePump, static_cast<uint64_t>(delivered));
     }
 }
 
 } // namespace
-
-// nw4r::snd::detail::SoundThread::AxCallbackFunc
-extern "C" void SoundThread_AxCallbackFunc_800a48b0(CpuContext* ctx) {
-    MKW_GUEST_NEXT(800A48B0)(ctx);
-    int queued = g_soundFramesQueued.load(std::memory_order_relaxed);
-    while (queued < kSoundQueueCapacity &&
-           !g_soundFramesQueued.compare_exchange_weak(queued, queued + 1, std::memory_order_relaxed)) {
-    }
-}
-REGISTER_NATIVE_WRAPPER_AS(0x800A48B0, SoundThread_AxCallbackFunc_800a48b0,
-                           "SoundThread_AxCallbackFunc_800a48b0");
-
-// nw4r::snd::detail::SoundThread::FrameProcess
-extern "C" void SoundThread_FrameProcess_800a4af0(CpuContext* ctx) {
-    int queued = g_soundFramesQueued.load(std::memory_order_relaxed);
-    while (queued > 0 &&
-           !g_soundFramesQueued.compare_exchange_weak(queued, queued - 1, std::memory_order_relaxed)) {
-    }
-    MKW_GUEST_NEXT(800A4AF0)(ctx);
-}
-REGISTER_NATIVE_WRAPPER_AS(0x800A4AF0, SoundThread_FrameProcess_800a4af0,
-                           "SoundThread_FrameProcess_800a4af0");
 
 // Kart::Player::Update2 (each kart)
 extern "C" void KartPlayer_Update2_8058eebc(CpuContext* ctx) {

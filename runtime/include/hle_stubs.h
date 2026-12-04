@@ -24,11 +24,12 @@ void Audio_HLE_Poll(CpuContext* ctx);
 // retraces and alarms (the VI retrace pacing loop, the Aurora frame-worker wait
 // callback). Runs the AI DMA tick on an isolated register file the way
 // OS_HLE_ProcessAlarmsDeferred does, so it is safe to call from the middle of an
-// arbitrary translated function.
+// arbitrary translated function. Delivers no block while SoundThread's message queue is full (the
+// block's callback would drop a sound frame; SoundThread cannot run until the guest reschedules).
 void Audio_HLE_PollDeferred();
 // Deferred poll that delivers at most one due DMA block, and none while a mix is in flight (so it
-// never waits on the mix worker). For call boundaries inside long guest updates
-// (race_audio_pump.cpp). Returns the number of blocks delivered.
+// never waits on the mix worker) or SoundThread's message queue is full. For call boundaries inside
+// long guest updates (race_audio_pump.cpp). Returns the number of blocks delivered.
 int Audio_HLE_PollBetweenUpdates();
 bool OS_HLE_InterruptsEnabled() noexcept;
 extern "C" void OS_HLE_ProcessAlarmsDeferred(int maxToProcess);

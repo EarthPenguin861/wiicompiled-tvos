@@ -33,6 +33,29 @@ constexpr int kMaxBlocksPerTick = 4;
 // Backlog (in blocks) tolerated before a catch-up block waits on an in-flight mix.
 constexpr double kMaxDeferredBlocks = 2.0;
 
+// nw4r::snd::detail::SoundThread's message queue: SoundThread::GetInstance() is 0x802ECEB0, the
+// queue is at +0x320 and its four message slots at +0x340 (SoundThread::Create). Each AI callback
+// sends it one message without blocking (SoundThread::AxCallbackFunc); a send to a full queue drops
+// that sound frame, and the music falls behind.
+const uint32_t kSoundThreadQueueAddr = MKW_GADDR(802ED1D0);
+const uint32_t kSoundThreadQueueSlotsAddr = MKW_GADDR(802ED1F0);
+constexpr uint32_t kSoundThreadQueueCapacity = 4;
+
+// Free message slots in SoundThread's queue, or -1 when it is not set up (before SoundThread::Create)
+// or does not look like that queue; the OSMessageQueue offsets match os_internal.h.
+int SoundThreadQueueFree()
+{
+    uint32_t slots = 0;
+    uint32_t capacity = 0;
+    uint32_t used = 0;
+    if (!Memory::TryRead32(kSoundThreadQueueAddr + 0x10u, slots) || slots != kSoundThreadQueueSlotsAddr ||
+        !Memory::TryRead32(kSoundThreadQueueAddr + 0x14u, capacity) || capacity != kSoundThreadQueueCapacity ||
+        !Memory::TryRead32(kSoundThreadQueueAddr + 0x1Cu, used) || used > capacity) {
+        return -1;
+    }
+    return static_cast<int>(capacity - used);
+}
+
 struct AIDmaState {
     std::mutex mutex;
     uint32_t startAddr = 0;
@@ -415,8 +438,10 @@ namespace {
 
 // Each delivered block runs the AI DMA callback and deferred AX task callbacks before the
 // next block, preserving the SoundThread/DSP interleave order real hardware provides.
-// Delivers at most maxBlocks blocks and returns how many it delivered.
-int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
+// Delivers at most maxBlocks blocks and returns how many it delivered. aheadOfSoundThread: the
+// caller keeps guest threads from switching (the deferred polls), so SoundThread cannot take its
+// frames from the queue until a later poll.
+int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks, bool aheadOfSoundThread)
 {
     uint32_t startAddr = 0;
     uint32_t length = 0;
@@ -472,6 +497,12 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
 
     int blocksCompleted = 0;
     while (true) {
+        // A deferred poll stops while SoundThread's queue is full, leaving the time in the
+        // accumulator: this block's callback would drop a sound frame. The scheduler's idle-loop poll
+        // runs once SoundThread has drained its queue, so it does not check.
+        if (aheadOfSoundThread && SoundThreadQueueFree() == 0) {
+            break;
+        }
         // A block due while the previous mix is still running would block on it; leave it for the
         // next service point unless the backlog is getting long.
         const bool deferWhileMixing = AxDspHle::MixWorkerBusy();
@@ -564,7 +595,7 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
 
 void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
 {
-    TickAudioBlocks(ctx, deltaMicros, kMaxBlocksPerTick);
+    TickAudioBlocks(ctx, deltaMicros, kMaxBlocksPerTick, false);
 }
 
 namespace {
@@ -613,7 +644,7 @@ void Audio_HLE_PollDeferred()
 
     OS_HLE_BeginDeferredGuestCallbacks();
     try {
-        Audio_HLE_Tick(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()));
+        TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), kMaxBlocksPerTick, true);
     } catch (...) {
         OS_HLE_EndDeferredGuestCallbacks();
         throw;
@@ -623,10 +654,10 @@ void Audio_HLE_PollDeferred()
 
 int Audio_HLE_PollBetweenUpdates()
 {
-    // Not while interrupts are off (no AI interrupt would be taken there either), and not while a
-    // mix is in flight: the block would first wait for it in JoinMixWorker, the wait this pump is
-    // meant to take off the game thread.
-    if (!OS_HLE_InterruptsEnabled() || AxDspHle::MixWorkerBusy()) {
+    // Not while interrupts are off (no AI interrupt would be taken there either), not while a mix is
+    // in flight (the block would first wait for it in JoinMixWorker, the wait this poll is meant to
+    // take off the game thread), and not while SoundThread's queue is full.
+    if (!OS_HLE_InterruptsEnabled() || AxDspHle::MixWorkerBusy() || SoundThreadQueueFree() == 0) {
         return 0;
     }
 
@@ -636,7 +667,7 @@ int Audio_HLE_PollBetweenUpdates()
     OS_HLE_BeginDeferredGuestCallbacks();
     int delivered = 0;
     try {
-        delivered = TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), 1);
+        delivered = TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), 1, true);
     } catch (...) {
         OS_HLE_EndDeferredGuestCallbacks();
         throw;
