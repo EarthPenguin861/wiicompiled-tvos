@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -15,7 +16,6 @@
 #include <limits>
 #include <map>
 #include <optional>
-#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -645,27 +645,12 @@ inline std::optional<std::string> UpdateSettingText(const std::string& text, std
 // used by the in-game F10 settings bar. An unparseable file is left untouched.
 inline bool WriteSetting(std::string_view section, std::string_view key, std::string_view value) {
     std::error_code ec;
-    auto path = ResolveConfigPath();
-    // A symlinked config (or a chain of links) is saved at the file it finally points to, so the
-    // links keep working.
-    if (std::filesystem::is_symlink(path, ec)) {
-        path = std::filesystem::weakly_canonical(path, ec);
-        if (ec) {
-            std::cerr << "[runtime-config] Unable to follow " << PathToUtf8(ResolveConfigPath()) << std::endl;
-            return false;
-        }
-    }
+    const auto path = ResolveConfigPath();
+    const bool exists = std::filesystem::exists(path, ec);
     std::string existing;
-    if (std::filesystem::exists(path, ec)) {
-        // An existing file that cannot be read, or that is read-only, is left alone: saving would
-        // replace it (with a config holding only this one setting, if it could not be read).
-        const auto perms = std::filesystem::status(path, ec).permissions();
-        if (ec || !std::filesystem::is_regular_file(path, ec) ||
-            (perms & std::filesystem::perms::owner_write) == std::filesystem::perms::none) {
-            std::cerr << "[runtime-config] " << PathToUtf8(path) << " is not a writable file; not saving"
-                      << std::endl;
-            return false;
-        }
+    if (exists) {
+        // An existing file that cannot be read is left alone: saving would replace it with a
+        // config holding only this one setting. (An empty file reads fine.)
         bool read = false;
         try {
             std::ifstream input(path, std::ios::binary);
@@ -690,43 +675,51 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-    // Write a sibling file and swap it in, so a failed write (a full disk, say) leaves the old file
-    // whole instead of a truncated one that would lose unrelated settings and paths. The name is
-    // unique per save, so two instances sharing a config never write into each other's file.
-    auto temporary = path;
-    temporary += ".tmp." + std::to_string(std::random_device{}()) + "." +
-                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    std::ofstream output(temporary, std::ios::trunc);
-    if (!output) {
-        std::cerr << "[runtime-config] Unable to write " << PathToUtf8(temporary) << std::endl;
-        return false;
-    }
-    // Keep the old file's permissions (a config with a remote token may be private), before any
-    // setting is written to the new one.
-    if (const auto status = std::filesystem::status(path, ec); !ec && std::filesystem::exists(status)) {
-        std::filesystem::permissions(temporary, status.permissions(), ec);
-        if (ec) {
-            std::cerr << "[runtime-config] Unable to keep the permissions of " << PathToUtf8(path)
-                      << "; not saving" << std::endl;
-            output.close();
-            std::filesystem::remove(temporary, ec);
+    const auto writeTo = [&](const std::filesystem::path& file) {
+        std::ofstream output(file, std::ios::trunc);
+        if (!output) {
             return false;
         }
+        output << *updated;
+        output.close();  // close before checking, so a failed flush is caught too
+        return !output.fail();
+    };
+    // A plain file the app may write is replaced through a sibling file, so a failed save (a full
+    // disk, say) leaves the old file whole instead of truncated. Anything else (a symlink, or a file
+    // the app cannot write) is written in place as before, so the result is never more permissive
+    // than a direct write.
+    const bool replace = exists && !std::filesystem::is_symlink(path, ec) &&
+                         std::filesystem::is_regular_file(path, ec) && std::ofstream(path, std::ios::app).is_open();
+    bool saved = false;
+    if (replace) {
+        static std::atomic<uint32_t> saveCount{0};
+        auto temporary = path;
+        temporary += ".tmp." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                     "." + std::to_string(saveCount.fetch_add(1, std::memory_order_relaxed));
+        const auto mode = std::filesystem::status(path, ec).permissions();
+        if (!ec && std::ofstream(temporary, std::ios::trunc).is_open()) {
+            // Owner-only while the settings are written, then the old file's mode, so a private
+            // config never sits readable by others, even briefly.
+            std::filesystem::permissions(temporary,
+                                         std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
+            saved = !ec && writeTo(temporary);
+            if (saved) {
+                std::filesystem::permissions(temporary, mode, ec);
+                saved = !ec;
+            }
+            if (saved) {
+                std::filesystem::rename(temporary, path, ec);
+                saved = !ec;
+            }
+            if (!saved) {
+                std::filesystem::remove(temporary, ec);
+            }
+        }
+    } else {
+        saved = writeTo(path);
     }
-    ec.clear();
-    output << *updated;
-    // Close before checking, so a failure while flushing the buffered text is caught too.
-    output.close();
-    if (output.fail()) {
+    if (!saved) {
         std::cerr << "[runtime-config] Unable to save " << PathToUtf8(path) << std::endl;
-        std::filesystem::remove(temporary, ec);
-        return false;
-    }
-    std::filesystem::rename(temporary, path, ec);
-    if (ec) {
-        std::cerr << "[runtime-config] Unable to replace " << PathToUtf8(path) << ": " << ec.message()
-                  << std::endl;
-        std::filesystem::remove(temporary, ec);
         return false;
     }
 #if MKW_HOST_TVOS
