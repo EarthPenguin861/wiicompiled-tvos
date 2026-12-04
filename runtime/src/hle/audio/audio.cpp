@@ -40,9 +40,11 @@ constexpr double kMaxDeferredBlocks = 2.0;
 const uint32_t kSoundThreadQueueAddr = MKW_GADDR(802ED1D0);
 const uint32_t kSoundThreadQueueSlotsAddr = MKW_GADDR(802ED1F0);
 constexpr uint32_t kSoundThreadQueueCapacity = 4;
+constexpr int kSoundThreadQueueSlotsLeftForOtherPolls = 2;
 
 // Free message slots in SoundThread's queue, or -1 when it is not set up (before SoundThread::Create)
-// or does not look like that queue; the OSMessageQueue offsets match os_internal.h.
+// or does not look like that queue (then Audio_HLE_PollBetweenUpdates delivers nothing); the
+// OSMessageQueue offsets match os_internal.h.
 int SoundThreadQueueFree()
 {
     uint32_t slots = 0;
@@ -438,10 +440,8 @@ namespace {
 
 // Each delivered block runs the AI DMA callback and deferred AX task callbacks before the
 // next block, preserving the SoundThread/DSP interleave order real hardware provides.
-// Delivers at most maxBlocks blocks and returns how many it delivered. aheadOfSoundThread: the
-// caller keeps guest threads from switching (the deferred polls), so SoundThread cannot take its
-// frames from the queue until a later poll.
-int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks, bool aheadOfSoundThread)
+// Delivers at most maxBlocks blocks and returns how many it delivered.
+int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks)
 {
     uint32_t startAddr = 0;
     uint32_t length = 0;
@@ -497,12 +497,6 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks, bool a
 
     int blocksCompleted = 0;
     while (true) {
-        // A deferred poll stops while SoundThread's queue is full, leaving the time in the
-        // accumulator: this block's callback would drop a sound frame. The scheduler's idle-loop poll
-        // runs once SoundThread has drained its queue, so it does not check.
-        if (aheadOfSoundThread && SoundThreadQueueFree() == 0) {
-            break;
-        }
         // A block due while the previous mix is still running would block on it; leave it for the
         // next service point unless the backlog is getting long.
         const bool deferWhileMixing = AxDspHle::MixWorkerBusy();
@@ -595,7 +589,7 @@ int TickAudioBlocks(CpuContext* ctx, uint32_t deltaMicros, int maxBlocks, bool a
 
 void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
 {
-    TickAudioBlocks(ctx, deltaMicros, kMaxBlocksPerTick, false);
+    TickAudioBlocks(ctx, deltaMicros, kMaxBlocksPerTick);
 }
 
 namespace {
@@ -644,7 +638,7 @@ void Audio_HLE_PollDeferred()
 
     OS_HLE_BeginDeferredGuestCallbacks();
     try {
-        TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), kMaxBlocksPerTick, true);
+        Audio_HLE_Tick(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()));
     } catch (...) {
         OS_HLE_EndDeferredGuestCallbacks();
         throw;
@@ -654,10 +648,13 @@ void Audio_HLE_PollDeferred()
 
 int Audio_HLE_PollBetweenUpdates()
 {
-    // Not while interrupts are off (no AI interrupt would be taken there either), not while a mix is
-    // in flight (the block would first wait for it in JoinMixWorker, the wait this poll is meant to
-    // take off the game thread), and not while SoundThread's queue is full.
-    if (!OS_HLE_InterruptsEnabled() || AxDspHle::MixWorkerBusy() || SoundThreadQueueFree() == 0) {
+    // Not while interrupts are off (no AI interrupt would be taken there either), and not while a
+    // mix is in flight: the block would first wait for it in JoinMixWorker, the wait this poll is
+    // meant to take off the game thread. SoundThread cannot run before the game thread next blocks,
+    // and the other deferred polls deliver without looking at its queue (a PCM gap would be worse
+    // than a lost sound frame there), so this one leaves them two of its four slots.
+    if (!OS_HLE_InterruptsEnabled() || AxDspHle::MixWorkerBusy() ||
+        SoundThreadQueueFree() < kSoundThreadQueueSlotsLeftForOtherPolls + 1) {
         return 0;
     }
 
@@ -667,7 +664,7 @@ int Audio_HLE_PollBetweenUpdates()
     OS_HLE_BeginDeferredGuestCallbacks();
     int delivered = 0;
     try {
-        delivered = TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), 1, true);
+        delivered = TickAudioBlocks(cpu, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), 1);
     } catch (...) {
         OS_HLE_EndDeferredGuestCallbacks();
         throw;
