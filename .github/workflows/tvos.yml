@@ -6,7 +6,7 @@
 # so it is encrypted with the same key before it is published as the release `tvos-<run number>`;
 # Launcher/tvos/fetch-ipa.sh downloads and decrypts it on your own machine for atvloadly.
 name: tvOS build
-run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }})
+run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }}${{ inputs.pgo && inputs.pgo != 'off' && format(', PGO {0}', inputs.pgo) || '' }})
 
 on:
   workflow_dispatch:
@@ -31,6 +31,14 @@ on:
         description: Experimental - compile the translated game code with SLP vectorization (docs/building-tvos.md)
         type: boolean
         default: false
+      pgo:
+        description: Profile-guided optimization - generate (a build that counts which code runs) or use (optimize with the .profraw files on the pgo-data release)
+        type: choice
+        default: 'off'
+        options:
+          - 'off'
+          - generate
+          - use
 
 permissions:
   contents: write   # download game-data assets, publish the encrypted IPA release
@@ -104,15 +112,31 @@ jobs:
           du -sh Assets/DATA
           df -h /
 
+      - name: Merge the PGO profile
+        if: inputs.pgo == 'use'
+        run: |
+          # Counter files from a --pgo-generate build's races, uploaded to the pgo-data release.
+          mkdir -p "$RUNNER_TEMP/pgo"
+          gh release download pgo-data --dir "$RUNNER_TEMP/pgo" --pattern '*.profraw'
+          ls -l "$RUNNER_TEMP/pgo"
+          xcrun llvm-profdata merge -o "$RUNNER_TEMP/pgo.profdata" "$RUNNER_TEMP"/pgo/*.profraw
+          xcrun llvm-profdata show "$RUNNER_TEMP/pgo.profdata" | tail -5
+
       - name: Build WiiCompiled for tvOS
         run: |
+          pgo=()
+          case "${{ inputs.pgo }}" in
+            generate) pgo=(--pgo-generate) ;;
+            use) pgo=(--pgo-use "$RUNNER_TEMP/pgo.profdata") ;;
+          esac
           bash Launcher/tvos/build-tvos.command \
             --output-dir "$RUNNER_TEMP/out" \
             --cpu "${{ inputs.cpu }}" \
             --adhoc-sign \
             --setup-version "0.9.${{ github.run_number }}" \
             --ipa ${{ inputs.game_data == 'separate' && '--no-bundle-data' || '' }} \
-            ${{ inputs.translated_slp && '--translated-slp' || '' }}
+            ${{ inputs.translated_slp && '--translated-slp' || '' }} \
+            "${pgo[@]}"
           df -h /
 
       - name: Publish the encrypted IPA

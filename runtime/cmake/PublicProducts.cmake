@@ -98,9 +98,34 @@ else()
     set(MKW_TRANSLATED_SLP_OPTION -fno-slp-vectorize)
 endif()
 
+# Profile-guided optimization of the game code on tvOS (docs/building-tvos.md): empty for off,
+# "generate" for a build that counts which code runs (Launcher/tvos/build-tvos.command --pgo-generate),
+# or the path of a merged .profdata to optimize with (--pgo-use). It covers the translated game code
+# and the runtime; Aurora, Dawn and SDL are unchanged.
+if(MKW_PLATFORM_TVOS)
+    set(MKW_TVOS_PGO "" CACHE STRING
+        "Profile-guided optimization of the tvOS game code: empty (off), generate, or a .profdata path")
+endif()
+set(MKW_PGO_COMPILE_OPTIONS "")
+set(MKW_PGO_GENERATE OFF)
+if(MKW_PLATFORM_TVOS AND MKW_TVOS_PGO STREQUAL "generate")
+    set(MKW_PGO_GENERATE ON)
+    set(MKW_PGO_COMPILE_OPTIONS -fprofile-instr-generate)
+elseif(MKW_PLATFORM_TVOS AND NOT MKW_TVOS_PGO STREQUAL "")
+    if(NOT EXISTS "${MKW_TVOS_PGO}")
+        message(FATAL_ERROR "MKW_TVOS_PGO names no profile: ${MKW_TVOS_PGO}")
+    endif()
+    # A profile from slightly different code still helps; functions it does not match are
+    # compiled as without one.
+    set(MKW_PGO_COMPILE_OPTIONS "-fprofile-instr-use=${MKW_TVOS_PGO}"
+        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing)
+    message(STATUS "Profile-guided optimization with ${MKW_TVOS_PGO}")
+endif()
+
 function(mkw_apply_translated_compile_options target)
     target_compile_options(${target} PRIVATE
-        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_SLP_OPTION} -mllvm -hot-cold-split=true -w -pipe)
+        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} ${MKW_TRANSLATED_SLP_OPTION} -mllvm -hot-cold-split=true -w -pipe
+        ${MKW_PGO_COMPILE_OPTIONS})
 endfunction()
 
 # Translated shard TUs are the memory-hungry compiles; everything else in the build is
@@ -138,6 +163,13 @@ if(MKW_RUNTIME_USE_PREBUILT)
     file(CONFIGURE OUTPUT "${MKW_RUNTIME_PREBUILT_STAMP}" CONTENT "${MKW_NP_RUNTIME_FINGERPRINT}\n")
 else()
     mkw_add_runtime_library(mkw_runtime_common OBJECT ${SOURCES})
+    if(MKW_PGO_COMPILE_OPTIONS)
+        target_compile_options(mkw_runtime_common PRIVATE ${MKW_PGO_COMPILE_OPTIONS})
+    endif()
+    if(MKW_PGO_GENERATE)
+        # Lets runtime/src/platform/tvos/pgo_profile_tvos.cpp write the counters mid-race.
+        target_compile_definitions(mkw_runtime_common PRIVATE MKW_PGO_GENERATE=1)
+    endif()
 endif()
 
 add_library(mkw_game_data OBJECT ${MKW_GAME_DATA_SOURCES})
@@ -376,6 +408,10 @@ if(MKW_PLATFORM_TVOS)
     # Lay out the functions a 2P race keeps busy next to each other (game thread first), so the
     # Apple TV HD's instruction caches and TLBs cover more of them. Link layout only: no code changes.
     # Regenerate with Launcher/tvos/make-order-file.py from a sampling profile (docs/building-tvos.md).
+    if(MKW_PGO_GENERATE)
+        # Links the profile runtime (libclang_rt.profile_tvos.a) that keeps the counters.
+        target_link_options(WiiCompiled PRIVATE -fprofile-instr-generate)
+    endif()
     option(MKW_TVOS_LINK_ORDER "Order the tvOS executable's hot functions from WiiCompiled.order" ON)
     if(MKW_TVOS_LINK_ORDER)
         set(MKW_TVOS_ORDER_FILE "${MKW_RUNTIME_SOURCE_DIR}/src/platform/tvos/WiiCompiled.order")
@@ -398,6 +434,9 @@ if(MKW_HAVE_RETRO_REWIND)
         # Builds, but the tvOS port only supports and documents the base game:
         # see docs/building-tvos.md.
         mkw_configure_tvos_bundle(RetroRewind "Retro Rewind" "${MKW_TVOS_BUNDLE_IDENTIFIER}.retrorewind")
+        if(MKW_PGO_GENERATE)
+            target_link_options(RetroRewind PRIVATE -fprofile-instr-generate)
+        endif()
     endif()
     target_precompile_headers(RetroRewind REUSE_FROM WiiCompiled)
     target_sources(RetroRewind PRIVATE $<TARGET_OBJECTS:mkw_retro_registration>)

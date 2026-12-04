@@ -323,6 +323,17 @@ builds. The tvOS-specific pieces:
   `.txt` (1234 is the process ID) into the repository root, and run, from there,
   `python3 Launcher/tvos/make-order-file.py build-tvos/Products/WiiCompiled.app/WiiCompiled runtime/src/platform/tvos/WiiCompiled.order profile-1234`
   with the exact `WiiCompiled` executable that recorded the profile (profiles carry no build ID).
+- **Profile-guided optimization.** The game code (translated code and runtime) can be compiled with
+  a profile of what runs in a race:
+  1. Build with `build-tvos.command --pgo-generate` (workflow input `pgo: generate`). That build counts
+     every branch it takes, so it runs slower; use it only to record.
+  2. Run a race with `MKW_PGO_WINDOW=<start>:<end>` in the launch environment: the counters are cleared
+     `<start>` seconds after launch (once loading is over) and written at `<end>` to
+     `Logs/pgo-<pid>.profraw` (`runtime/src/platform/tvos/pgo_profile_tvos.cpp`).
+  3. Merge with the same Xcode's `xcrun llvm-profdata merge -o pgo.profdata *.profraw` and build with
+     `--pgo-use pgo.profdata`. The workflow input `pgo: use` does this with the `.profraw` files
+     attached to the `pgo-data` release.
+  Functions the profile does not match (after code changes) are compiled as without it.
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
   sources. A small patch (`aurora-main/cmake/patches/apply-dawn-tvos-gpu-family.cmake`) makes Dawn
   query the GPU family on tvOS: the A8 is Metal family Apple2 and lacks base-vertex/base-instance

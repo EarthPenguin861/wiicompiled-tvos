@@ -64,6 +64,8 @@ Build
   --force-clean-build             Delete local generated and tvOS native build caches
   --parallel N                    Pin translation and build parallelism
   --translated-slp                Enable experimental SLP for translated game code (default: off)
+  --pgo-generate                  Build that counts which game code runs (profile-guided optimization)
+  --pgo-use FILE                  Optimize the game code with a merged .profdata from --pgo-generate
   --cmake PATH --ninja PATH       Override build tools
   --dotnet PATH                   Override dotnet
   --translator-bin PATH           Use a self-contained Translator.Cli executable
@@ -76,6 +78,7 @@ simulator=0; cpu=apple-a8; deployment_target=15.0; bundle_id=local.wiicompiled.t
 profile_path=""; sign_identity=""; no_sign=0; adhoc_sign=0; make_ipa=0; install=0; device=""; launch=0
 bundle_data=1
 translated_slp=OFF
+pgo=""
 force_clean=0; parallel=0; cmake_bin=cmake; ninja_bin=ninja; dotnet_bin=dotnet; translator_bin=""
 setup_version=""
 while (($#)); do
@@ -100,6 +103,8 @@ while (($#)); do
         --force-clean-build) force_clean=1; shift ;;
         --parallel) parallel=${2:-}; shift 2 ;;
         --translated-slp) translated_slp=ON; shift ;;
+        --pgo-generate) pgo=generate; shift ;;
+        --pgo-use) pgo=${2:-}; [[ -n "$pgo" ]] || fail "--pgo-use needs a .profdata file"; shift 2 ;;
         --cmake) cmake_bin=${2:-}; shift 2 ;;
         --ninja) ninja_bin=${2:-}; shift 2 ;;
         --dotnet) dotnet_bin=${2:-}; shift 2 ;;
@@ -242,6 +247,7 @@ step configure-native 'Configuring the tvOS cross-build'
     -DCMAKE_MAKE_PROGRAM="$ninja_bin" \
     -DMKW_TRANSLATED_COMPILE_JOBS="$translated_jobs" \
     -DMKW_TVOS_TRANSLATED_SLP="$translated_slp" \
+    -DMKW_TVOS_PGO="$pgo" \
     -DMKW_TVOS_CPU="$cpu" \
     -DMKW_TVOS_BUNDLE_IDENTIFIER="$bundle_id" \
     -DAURORA_SDL3_PROVIDER=vendor \
