@@ -242,16 +242,32 @@ void UpdateSideways(const Sample& sample) noexcept {
 // Arrow keys sent for swipes carry this keyboard ID, so DropDoubledSwipeArrow can tell them from
 // SDL's own.
 constexpr SDL_KeyboardID kSwipeKeyboardId = 0x53495249u; // "SIRI"
-// One swipe is one step: an arrow from the other path within this time of the last one is the same
-// swipe.
+// One swipe is one step: an arrow in the same direction from the other path within this time of
+// the last one is the same swipe.
 constexpr Uint64 kSwipeDedupeNs = 350'000'000;
-std::atomic<Uint64> g_lastSwipeArrowNs{0};   // our last arrow press
-std::atomic<Uint64> g_lastNativeArrowNs{0};  // SDL's last arrow press while the bar had the input
-std::atomic<bool> g_overlaySwipes{false};    // a motion remote is connected and the bar has the input
+// The last arrow press of each path: when (SDL_GetTicksNS, low byte cleared) and which arrow (low
+// byte), in one word so the pair is always read whole. Both paths run on the main thread (UIKit
+// delivers SDL's, PADRead sends ours); the atomics keep the filter safe on any thread.
+std::atomic<Uint64> g_lastSwipeArrow{0};   // ours
+std::atomic<Uint64> g_lastNativeArrow{0};  // SDL's, while the bar had the input
+// SDL's arrow whose press was dropped; its automatic release is dropped too, or it would let go of
+// our arrow of the same key in Dear ImGui.
+std::atomic<int> g_droppedNativeArrow{SDL_SCANCODE_UNKNOWN};
+std::atomic<bool> g_overlaySwipes{false};  // a motion remote is connected and the bar has the input
 
 bool IsArrow(SDL_Scancode code) noexcept {
     return code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_LEFT ||
            code == SDL_SCANCODE_RIGHT;
+}
+
+Uint64 ArrowStamp(Uint64 now, SDL_Scancode code) noexcept {
+    return (now & ~Uint64{0xFF}) | static_cast<Uint64>(code & 0xFF);
+}
+
+// True when `stamp` is a press of `code` less than kSwipeDedupeNs before `now`.
+bool SameSwipe(Uint64 stamp, Uint64 now, SDL_Scancode code) noexcept {
+    return stamp != 0 && static_cast<SDL_Scancode>(stamp & 0xFF) == code &&
+           now - (stamp & ~Uint64{0xFF}) < kSwipeDedupeNs;
 }
 
 struct ChainedFilter {
@@ -267,9 +283,19 @@ ChainedFilter g_previousFilter;
 bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
     if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 && IsArrow(event->key.scancode) &&
         g_overlaySwipes.load(std::memory_order_relaxed)) {
+        const SDL_Scancode code = event->key.scancode;
         const Uint64 now = SDL_GetTicksNS();
-        g_lastNativeArrowNs.store(now, std::memory_order_relaxed);
-        if (now - g_lastSwipeArrowNs.load(std::memory_order_relaxed) < kSwipeDedupeNs) {
+        if (SameSwipe(g_lastSwipeArrow.load(std::memory_order_relaxed), now, code)) {
+            // Ours already stepped for this swipe; it is not recorded as SDL's, so it cannot
+            // swallow the next swipe.
+            g_droppedNativeArrow.store(code, std::memory_order_relaxed);
+            return false;
+        }
+        g_lastNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
+    } else if (event->type == SDL_EVENT_KEY_UP && event->key.which == 0) {
+        int dropped = event->key.scancode;
+        if (g_droppedNativeArrow.compare_exchange_strong(dropped, SDL_SCANCODE_UNKNOWN,
+                                                         std::memory_order_relaxed)) {
             return false;
         }
     }
@@ -297,7 +323,7 @@ void SendOverlayKey(SDL_Scancode key) noexcept {
         return;
     }
     if (key != SDL_SCANCODE_UNKNOWN &&
-        SDL_GetTicksNS() - g_lastNativeArrowNs.load(std::memory_order_relaxed) < kSwipeDedupeNs) {
+        SameSwipe(g_lastNativeArrow.load(std::memory_order_relaxed), SDL_GetTicksNS(), key)) {
         // SDL already sent this swipe; let go of any held arrow and send nothing.
         key = SDL_SCANCODE_UNKNOWN;
         if (key == g_state.overlayKey) {
@@ -324,7 +350,7 @@ void SendOverlayKey(SDL_Scancode key) noexcept {
         push(g_state.overlayKey, false);
     }
     if (key != SDL_SCANCODE_UNKNOWN) {
-        g_lastSwipeArrowNs.store(SDL_GetTicksNS(), std::memory_order_relaxed);
+        g_lastSwipeArrow.store(ArrowStamp(SDL_GetTicksNS(), key), std::memory_order_relaxed);
         push(key, true);
     }
     g_state.overlayKey = key;
