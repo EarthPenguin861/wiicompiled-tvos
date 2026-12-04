@@ -21,7 +21,6 @@
 #include <unistd.h>
 
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -36,12 +35,37 @@ void __llvm_profile_reset_counters(void);
 
 namespace {
 
+// "<start>:<end>": plain decimal seconds, nothing else, start < end <= 3600.
+bool ParseWindow(const char* text, unsigned& start, unsigned& end) {
+    unsigned* field = &start;
+    unsigned digits = 0;
+    start = end = 0;
+    for (const char* c = text;; ++c) {
+        if (*c >= '0' && *c <= '9') {
+            if (*field > 3600 || ++digits > 5) {
+                return false;
+            }
+            *field = *field * 10 + static_cast<unsigned>(*c - '0');
+        } else if (*c == ':' && field == &start && digits > 0) {
+            field = &end;
+            digits = 0;
+        } else if (*c == '\0' && field == &end && digits > 0) {
+            return start < end && end <= 3600;
+        } else {
+            return false;
+        }
+    }
+}
+
 struct PgoWindow {
     PgoWindow() {
         const char* value = std::getenv("MKW_PGO_WINDOW");
         unsigned start = 0;
         unsigned end = 0;
-        if (value == nullptr || std::sscanf(value, "%u:%u", &start, &end) != 2 || end <= start) {
+        if (value == nullptr || !ParseWindow(value, start, end)) {
+            if (value != nullptr) {
+                RT_LOGF("pgo", "ignoring MKW_PGO_WINDOW=%s (want <start>:<end> seconds, start < end <= 3600)\n", value);
+            }
             return;
         }
         std::thread([start, end] {
