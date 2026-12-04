@@ -31,8 +31,8 @@ namespace {
 constexpr bool kDefaultEnabled = MKW_HOST_TVOS;
 
 std::atomic<bool>& Race30Fps() {
-    // MKW_RACE_30FPS=0/1 overrides [video] race_30fps for this launch; the settings bar can still
-    // change it afterwards.
+    // MKW_RACE_30FPS=0/1 replaces [video] race_30fps as this launch's starting value; the settings
+    // bar can still change it afterwards (as MKW_NO_SHADOWS does for shadows).
     static std::atomic<bool> enabled{[] {
         if (const char* value = std::getenv("MKW_RACE_30FPS"); value != nullptr && value[0] != '\0') {
             return std::strcmp(value, "0") != 0;
