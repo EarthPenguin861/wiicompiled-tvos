@@ -161,6 +161,7 @@ jobs:
       - name: Publish the encrypted IPA
         id: publish
         run: |
+          set -o pipefail  # an OpenSSL failure must not hide behind split
           out="$RUNNER_TEMP/out"
           # The app copy is no longer needed and holds another copy of the game data.
           rm -rf "$out/WiiCompiled.app"
@@ -170,9 +171,10 @@ jobs:
           rm -f "$out/WiiCompiled.ipa"
           ls -l "$out"
           tag="tvos-${{ github.run_number }}"
-          # If GitHub refuses the release (run 71 got "HTTP 403: Resource not accessible by
-          # integration" with contents: write granted), keep the encrypted parts as a run artifact
-          # (next step) instead of losing the build.
+          # The job token may not create a new tag on a commit whose workflow files differ from the
+          # default branch (run 71: "HTTP 403: Resource not accessible by integration"). Pushing the
+          # tag tvos-<run number> at the build's commit beforehand avoids that; if the release still
+          # fails, the encrypted parts are kept as a run artifact (next step).
           if ! gh release create "$tag" "$out"/WiiCompiled.ipa.enc.part-* \
             --target "${{ github.sha }}" \
             --title "WiiCompiled tvOS build ${{ github.run_number }} (${{ inputs.cpu }}, game data ${{ inputs.game_data || 'bundled' }})" \
