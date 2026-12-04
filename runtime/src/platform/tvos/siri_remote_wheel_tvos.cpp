@@ -393,14 +393,22 @@ int Steering() noexcept {
     return SteeringLevel().load(std::memory_order_relaxed);
 }
 
-void SetSteering(int level) noexcept {
+bool SetSteering(int level) noexcept {
     level = std::clamp(level, kMinSteering, kMaxSteering);
     SteeringLevel().store(level, std::memory_order_relaxed);
-    RuntimeConfigFile::SetSiriRemoteSteering(level);
+    try {
+        return RuntimeConfigFile::SetSiriRemoteSteering(level);
+    } catch (...) {
+        return false;
+    }
 }
 
 bool SteeringLockOverridden() noexcept {
     return GetSettings().lockOverride > 0.0f;
+}
+
+bool WheelEnabled() noexcept {
+    return GetSettings().enabled;
 }
 
 void Apply(PADStatus* statuses) noexcept {

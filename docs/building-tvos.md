@@ -203,8 +203,8 @@ Things to know:
     x level degrees. The default 6 is 70 degrees; 9 is the old fixed 55 degrees. It applies at
     once, also mid-race (pause with Menu, then Play/Pause opens the settings bar).
   - `MKW_SIRI_REMOTE=0` in the launch environment turns this off; `MKW_SIRI_REMOTE_LOCK` (degrees
-    of tilt for full lock; replaces the sensitivity level while set), `MKW_SIRI_REMOTE_DEADZONE`
-    (default 5), `MKW_SIRI_REMOTE_SHAKE` (g, default 1.3) and `MKW_SIRI_REMOTE_INVERT=1` tune it
+    of tilt for full lock, 10 to 120, read at launch; a valid value replaces the sensitivity level
+    for that launch), `MKW_SIRI_REMOTE_DEADZONE` (default 5), `MKW_SIRI_REMOTE_SHAKE` (g, default 1.3) and `MKW_SIRI_REMOTE_INVERT=1` tune it
     (`runtime/src/platform/tvos/siri_remote_wheel_tvos.cpp`).
   - **Wii Remote mode** (experimental): `siri_remote = "wiimote"` under `[controller]` in
     Config.toml (or `MKW_SIRI_REMOTE=wiimote`) makes the remote a virtual Wii Remote on the game's
