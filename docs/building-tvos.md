@@ -333,11 +333,13 @@ builds. The tvOS-specific pieces:
      `--pgo-use pgo.profdata`. The workflow input `pgo: use` does this with the `.profraw` files
      attached to the `pgo-data` release.
   Functions the profile does not match (after code changes) are compiled as without it.
-- **ThinLTO.** `build-tvos.command --thin-lto` (CMake `-DMKW_TVOS_THIN_LTO=ON`, workflow input
-  `thin_lto`) compiles the translated code and the runtime to bitcode and optimizes them again when
-  the executable links, so small functions can be inlined across shard and runtime files. Code
-  generation then happens in the link, which takes longer and more memory. Aurora, Dawn and SDL are
-  not affected. It works with `--pgo-use`.
+- **ThinLTO.** `build-tvos.command --thin-lto --translated-slp` (CMake `-DMKW_TVOS_THIN_LTO=ON`,
+  workflow input `thin_lto`) compiles the translated code and `mkw_runtime_common` to bitcode and
+  optimizes them again when the executable links, so small functions can be inlined across shard and
+  runtime files. It needs `--translated-slp`, because the link-time optimizer vectorizes regardless of
+  the compile flags. Code generation then happens in the link, at `-O2` with two threads (more time
+  and memory in the link). Aurora, Dawn, SDL and the Objective-C++ platform files are not affected.
+  It works with `--pgo-use`.
 - **Graphics.** aurora's Metal path runs unchanged. Dawn and SDL3 are built from aurora's pinned
   sources. A small patch (`aurora-main/cmake/patches/apply-dawn-tvos-gpu-family.cmake`) makes Dawn
   query the GPU family on tvOS: the A8 is Metal family Apple2 and lacks base-vertex/base-instance
