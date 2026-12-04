@@ -2,9 +2,6 @@
 #include "gx_vtx_mirror.h"
 #include "runtime_log.h"
 
-#include <cstdlib>
-#include <cstring>
-
 extern "C" void __GXSetSUTexRegs();
 
 // ============================================================================
@@ -50,29 +47,7 @@ extern "C" void GX__FinishInterruptHandler_8016ed94() {
 }
 PPC_NATIVE_OVERRIDE_VOID(8016ed94, GX__FinishInterruptHandler_8016ed94, (), ());
 
-namespace {
-// MKW_GX_DRAWDONE_OVERLAP=1, an experiment that is off by default: with GX frame overlap on,
-// GXDrawDone queues Aurora's GXDrawDone behind the recorded work instead of waiting for the worker.
-// The race's end-of-frame GXDrawDone held the game thread ~1 ms per drawn 2P frame on the Apple TV
-// HD (profile 2220), although the present path already lets the next frame start while the worker
-// draws. The worker still reads guest memory the game may change after GXDrawDone returns (vertex
-// arrays, display lists), so it stays off until races are checked for glitches.
-bool DrawDoneOverlapsWorker() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("MKW_GX_DRAWDONE_OVERLAP");
-        return value != nullptr && std::strcmp(value, "1") == 0;
-    }();
-    return enabled && GxWorker::OverlapFrames() && GxWorker::ShouldDefer();
-}
-} // namespace
-
 extern "C" void GX__DrawDone_8016eab0() {
-    if (DrawDoneOverlapsWorker()) {
-        try { Memory::Write8(kGxDrawDoneFlagAddr, 0); } catch (...) {}
-        GxWorker::Submit([] { GXDrawDone(); });
-        GX__FinishInterruptHandler_8016ed94();
-        return;
-    }
     // Only waits for the worker (and Aurora) to finish: no GX state changes here, so the vertex-state
     // mirror stays valid. Resetting it here, once a frame, made the next frame's first GXGetVtxDesc
     // drain the worker (about 8% of the game thread on the Apple TV HD).
