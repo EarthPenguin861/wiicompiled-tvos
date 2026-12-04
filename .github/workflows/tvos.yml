@@ -6,7 +6,7 @@
 # so it is encrypted with the same key before it is published as the release `tvos-<run number>`;
 # Launcher/tvos/fetch-ipa.sh downloads and decrypts it on your own machine for atvloadly.
 name: tvOS build
-run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }}${{ inputs.thin_lto && ', ThinLTO' || '' }}${{ inputs.pgo && inputs.pgo != 'off' && format(', PGO {0}', inputs.pgo) || '' }})
+run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }}${{ inputs.thin_lto && ', ThinLTO' || '' }}${{ inputs.pgo && inputs.pgo != 'off' && format(', PGO {0}', inputs.pgo) || '' }}${{ inputs.pgo == 'use' && inputs.pgo_profiles && inputs.pgo_profiles != '*.profraw' && format(' {0}', inputs.pgo_profiles) || '' }})
 
 on:
   workflow_dispatch:
@@ -43,6 +43,10 @@ on:
           - 'off'
           - generate
           - use
+      pgo_profiles:
+        description: With pgo use - which .profraw files on the pgo-data release to merge (a gh release download pattern, e.g. 'pgo-188*.profraw')
+        type: string
+        default: '*.profraw'
 
 permissions:
   contents: write   # download game-data assets, publish the encrypted IPA release
@@ -127,10 +131,13 @@ jobs:
 
       - name: Merge the PGO profile
         if: inputs.pgo == 'use'
+        env:
+          PGO_PROFILES: ${{ inputs.pgo_profiles || '*.profraw' }}
         run: |
-          # Counter files from a --pgo-generate build's races, uploaded to the pgo-data release.
+          # Counter files from a --pgo-generate build's races, uploaded to the pgo-data release;
+          # pgo_profiles picks a subset (gh fails the step when the pattern matches nothing).
           mkdir -p "$RUNNER_TEMP/pgo"
-          gh release download pgo-data --dir "$RUNNER_TEMP/pgo" --pattern '*.profraw'
+          gh release download pgo-data --dir "$RUNNER_TEMP/pgo" --pattern "$PGO_PROFILES"
           ls -l "$RUNNER_TEMP/pgo"
           xcrun llvm-profdata merge -o "$RUNNER_TEMP/pgo.profdata" "$RUNNER_TEMP"/pgo/*.profraw
           xcrun llvm-profdata show "$RUNNER_TEMP/pgo.profdata" | tee "$RUNNER_TEMP/pgo-summary.txt" | tail -5

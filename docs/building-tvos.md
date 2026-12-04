@@ -331,7 +331,8 @@ builds. The tvOS-specific pieces:
      `Logs/pgo-<pid>.profraw` (`runtime/src/platform/tvos/pgo_profile_tvos.cpp`).
   3. Merge with the same Xcode's `xcrun llvm-profdata merge -o pgo.profdata *.profraw` and build with
      `--pgo-use pgo.profdata`. The workflow input `pgo: use` does this with the `.profraw` files
-     attached to the `pgo-data` release.
+     attached to the `pgo-data` release; `pgo_profiles` (a download pattern such as
+     `pgo-188*.profraw`) merges only some of them, to compare recordings.
   Functions the profile does not match (after code changes) are compiled as without it.
 - **ThinLTO.** `build-tvos.command --thin-lto --translated-slp` (CMake `-DMKW_TVOS_THIN_LTO=ON`,
   workflow input `thin_lto`) compiles the translated code and `mkw_runtime_common` to bitcode and
