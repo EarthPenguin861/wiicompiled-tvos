@@ -316,7 +316,9 @@ builds. The tvOS-specific pieces:
 - **Link order.** The tvOS executable is linked with `-order_file`
   (`runtime/src/platform/tvos/WiiCompiled.order`), which places the functions a 2P race keeps busy
   next to each other, game thread first, so more of them fit the Apple TV HD's instruction caches and
-  TLBs. It changes only where functions sit. `-DMKW_TVOS_LINK_ORDER=OFF` turns it off. To regenerate
+  TLBs. It changes only where functions sit. Setting the CMake cache option `MKW_TVOS_LINK_ORDER=OFF`
+  in the native build directory turns it off (`build-tvos.command` does not pass it; a fresh build
+  directory starts with it on). To regenerate
   the list, record a profile (`MKW_SAMPLE_PROFILE`, below), copy its `Logs/profile-1234.bin` and
   `.txt` (1234 is the process ID) into the repository root, and run, from there,
   `python3 Launcher/tvos/make-order-file.py build-tvos/Products/WiiCompiled.app/WiiCompiled runtime/src/platform/tvos/WiiCompiled.order profile-1234`
