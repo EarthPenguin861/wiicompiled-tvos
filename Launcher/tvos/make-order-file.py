@@ -45,6 +45,8 @@ for base in bases:
             continue
         seen = set()
         for k, pc in enumerate(frames):
+            if k > 0:
+                pc -= 4  # a saved return address points past its call: look up the call itself
             rel = pc - sym.main_header
             if not (0 <= rel < sym.text_vmsize):
                 continue
@@ -82,12 +84,13 @@ with open(out, "w") as f:  # names only: one per line, nothing else for the link
     for n in order:
         f.write(n + "\n")
 dropped = sum(v for n, v in main.items() if not usable(n))
-print(f"{len(order)} functions in the order file; game-thread leaf samples on dropped names {100*dropped/T:.1f}%")
+print(f"{len(order)} functions in the order file. Below, 'samples' means game-thread leaf samples in the app's "
+      f"own code (__TEXT,__text); {100*dropped/T:.1f}% of them are on names left out")
 acc = b = 0
 for n, v in main.most_common():
     if not usable(n): continue
     acc += v; b += size.get(n, 0)
     if acc >= 0.9 * T:
-        print(f"game thread: 90% of all its leaf samples in {b/1e6:.2f} MB = {b/16384:.0f} 16K pages when packed"); break
+        print(f"game thread: 90% of the samples in {b/1e6:.2f} MB = {b/16384:.0f} 16K pages when packed"); break
 else:
-    print(f"game thread: the ordered functions hold {100*acc/T:.1f}% of its leaf samples, {b/1e6:.2f} MB")
+    print(f"game thread: the ordered functions hold {100*acc/T:.1f}% of the samples, {b/1e6:.2f} MB")
