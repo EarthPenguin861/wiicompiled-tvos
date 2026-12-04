@@ -7,6 +7,7 @@
 #include "settings_overlay.h"
 #include "fiber_manager.h"
 #include "platform/host_platform.h"
+#include "platform/apple_target.h"
 #include "runtime_log.h"
 #include "perf_stats.h"
 
@@ -17,7 +18,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -259,6 +262,31 @@ uint32_t ExtractTvFormat(uint32_t tvMode) {
 // Re-entry guard to prevent AdvanceRetrace calling itself via OSWakeupThread -> SelectThread
 static std::atomic<bool> s_inAdvanceRetrace{false};
 
+// Window and controller events (aurora_update: SDL's event pump with UIKit's run loop and the game
+// controllers, ~0.2 ms a call on the Apple TV HD). VI_HLE_PresentFrame pumps them for every drawn
+// frame. On tvOS a retrace skips its pump within kRetraceEventGap of the last present's, since it
+// runs right after the retrace woke the game thread (~0.9% of the game thread in 2P races, profile
+// 2220); without presents (boot, loading) every retrace still pumps. MKW_RETRACE_EVENTS=1 pumps at
+// every retrace again.
+constexpr auto kRetraceEventGap = std::chrono::milliseconds(20);
+static std::atomic<Clock::rep> s_lastPresentEventPumpTicks{0};
+
+static void PumpWindowEventsAtPresent() {
+    s_lastPresentEventPumpTicks.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    UpdateAuroraAndProcessEvents();
+}
+
+static void PumpWindowEventsAtRetrace() {
+    static const bool everyRetrace = [] {
+        const char* value = std::getenv("MKW_RETRACE_EVENTS");
+        return !MKW_HOST_TVOS || (value != nullptr && std::strcmp(value, "1") == 0);
+    }();
+    const Clock::time_point lastPresent{Clock::duration{s_lastPresentEventPumpTicks.load(std::memory_order_relaxed)}};
+    if (everyRetrace || Clock::now() - lastPresent >= kRetraceEventGap) {
+        UpdateAuroraAndProcessEvents();
+    }
+}
+
 // Set while VI_HLE_PresentFrame runs its seal/pace/pre-warm sequence. Guest callbacks
 // serviced during that window (pace-loop alarms, GX timing polls) still see the stale
 // hasValidXfb/g_auroraFrameActive flags; a retrace-context present fired from them would
@@ -325,7 +353,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
 
     if (serviceAurora) {
         // Process window events (but don't present - that happens in GXCopyDisp)
-        UpdateAuroraAndProcessEvents();
+        PumpWindowEventsAtRetrace();
 
         // Start a new Aurora frame if one isn't already active
         if (!g_auroraFrameActive.load(std::memory_order_acquire)) {
@@ -371,7 +399,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         } else if (g_auroraFrameHadWork.load(std::memory_order_acquire) && !shouldPresentXfb && !isBlack) {
             // GX work is in progress but frame not complete - just poll window events
             // Don't call aurora_end_frame() as that would present incomplete work
-            UpdateAuroraAndProcessEvents();
+            PumpWindowEventsAtRetrace();
         }
     }
 
@@ -601,7 +629,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     }
     // Pre-warm the next frame so subsequent GX work has a valid frame context.
     {
-        UpdateAuroraAndProcessEvents();
+        PumpWindowEventsAtPresent();
         if (BeginAuroraFrame()) {
             g_auroraFrameActive.store(true, std::memory_order_release);
         }
