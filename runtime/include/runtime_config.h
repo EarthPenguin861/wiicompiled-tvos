@@ -662,12 +662,17 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
         return false;
     }
     output << *updated;
-#if MKW_HOST_TVOS
-    if (output) {
-        RuntimeConfigBackup::Save(*updated);
+    // Close before checking, so a failure while flushing the buffered text (a full disk, say) is
+    // caught too.
+    output.close();
+    if (output.fail()) {
+        std::cerr << "[runtime-config] Unable to save " << PathToUtf8(path) << std::endl;
+        return false;
     }
+#if MKW_HOST_TVOS
+    RuntimeConfigBackup::Save(*updated);
 #endif
-    return static_cast<bool>(output);
+    return true;
 }
 
 inline std::string FormatString(std::string_view value) {
