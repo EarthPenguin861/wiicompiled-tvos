@@ -131,11 +131,13 @@ jobs:
           xcrun llvm-profdata merge -o "$RUNNER_TEMP/pgo.profdata" "$RUNNER_TEMP"/pgo/*.profraw
           xcrun llvm-profdata show "$RUNNER_TEMP/pgo.profdata" | tee "$RUNNER_TEMP/pgo-summary.txt" | tail -5
           # A profile that covers almost nothing (an empty recording, the wrong files) would build an
-          # IPA labelled PGO without its benefit: the game code has tens of thousands of functions.
-          functions=$(sed -n 's/^Total functions: *//p' "$RUNNER_TEMP/pgo-summary.txt")
-          echo "profiled functions: ${functions:-none}"
-          if [ "${functions:-0}" -lt 5000 ]; then
-            echo "::error::The PGO profile covers only ${functions:-0} functions; record it again with a --pgo-generate build."
+          # IPA labelled PGO without its benefit: count only functions that ran (a sparse merge drops
+          # the all-zero ones); the build itself uses the full profile.
+          xcrun llvm-profdata merge --sparse -o "$RUNNER_TEMP/pgo-ran.profdata" "$RUNNER_TEMP"/pgo/*.profraw
+          functions=$(xcrun llvm-profdata show "$RUNNER_TEMP/pgo-ran.profdata" | sed -n 's/^Total functions: *//p')
+          echo "functions that ran while recording: ${functions:-none}"
+          if [ "${functions:-0}" -lt 1000 ]; then
+            echo "::error::Only ${functions:-0} functions ran in the PGO recording; record it again with a --pgo-generate build."
             exit 1
           fi
 
