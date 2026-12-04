@@ -394,6 +394,9 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
 - `MKW_DISPATCH_MEMO_HIGH_BITS=0` indexes the indirect-call memo (`guest_abi/dispatch.h`) with the
   low bits of its hash, as before build 67. By default it uses the high bits, which spreads out
   targets that share their low address bits. The runtime logs the mode.
+- `MKW_GX_PUBLISH_BYTES=<256..65536>` sets how much new GX work the game thread batches before handing
+  it to the GX worker (default 2048 bytes): fewer hand-offs against later-seen work. Anything that waits
+  on the worker hands over what is pending first.
 - `MKW_GX_WORKER_PRIO=<15..47>` sets the GX worker thread's priority (default 45 on tvOS, just
   below the game thread's 47, unless `MKW_GX_WORKER_QOS` is set; `off` leaves it in its QoS class
   instead).

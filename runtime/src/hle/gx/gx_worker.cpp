@@ -99,7 +99,9 @@ void WaitTailBriefly(std::unique_lock<std::mutex>& lock) {
 // Producer-only: the last write position handed to the worker. Publishing every record kept the
 // head cache line bouncing between the game thread and the polling worker.
 uint64_t g_published = 0;
-constexpr uint64_t kPublishBytes = 2048;
+// How much new work the producer batches before handing it to the worker. Set once in Start();
+// MKW_GX_PUBLISH_BYTES=<256..65536> overrides it for benchmarking (fewer hand-offs vs fresher work).
+uint64_t g_publishBytes = 2048;
 
 void Publish() {
     if (g_published == g_write) {
@@ -302,7 +304,7 @@ void* Reserve(size_t payloadSize, void (*run)(void*)) {
 
 // Anything that waits on the worker publishes first (WaitForTail), so batching here only delays it.
 void Commit() {
-    if (g_write - g_published >= kPublishBytes) {
+    if (g_write - g_published >= g_publishBytes) {
         Publish();
     }
 }
@@ -425,6 +427,13 @@ void Start() {
     g_fifoBytes.reserve(kFifoFlushBytes + 4096);
     const char* wakeEach = std::getenv("MKW_GX_WAKE_EACH");
     g_wakeEachRecord = wakeEach != nullptr && std::strcmp(wakeEach, "0") != 0;
+    if (const char* publish = std::getenv("MKW_GX_PUBLISH_BYTES"); publish != nullptr) {
+        const unsigned long bytes = std::strtoul(publish, nullptr, 10);
+        if (bytes >= 256 && bytes <= 65536) {
+            g_publishBytes = bytes;
+            RT_LOGF(RT_TAG_GX, "GX worker publishes every %lu bytes\n", bytes);
+        }
+    }
     g_stop.store(false, std::memory_order_relaxed);
     g_abandon.store(false, std::memory_order_relaxed);
     g_exited.store(false, std::memory_order_relaxed);
