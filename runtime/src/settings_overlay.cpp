@@ -19,6 +19,9 @@
 #endif
 
 #include <imgui.h>
+#if MKW_HOST_TVOS
+#include <imgui_internal.h> // SetFocusID and the navigation layer, for the remote-driven bar
+#endif
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
@@ -192,7 +195,7 @@ using Clock = std::chrono::steady_clock;
 constexpr auto kCursorAutoHideDelay = std::chrono::seconds(5);
 // Sliders. A Siri Remote click is the Enter key, and Enter on a focused slider turns it into a
 // text box, which the Apple TV has no keyboard for: there a click takes the slider instead, swipes
-// move it, and a second click (or Menu) lets go.
+// move it, and a second click or Menu lets go (Menu then leaves the bar open).
 #if MKW_HOST_TVOS
 constexpr ImGuiSliderFlags kSliderFlags = ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput;
 #else
@@ -1579,6 +1582,40 @@ void DrawRestartPrompt() {
     ImGui::EndPopup();
 }
 
+#if MKW_HOST_TVOS
+// True while the bar has a menu (or a combo) open or a slider held: the Siri Remote's Menu
+// (Escape) then backs out of that one level, which Dear ImGui's navigation cancel does itself.
+bool TopBarNavigationBusy() {
+    if (ImGui::GetCurrentContext() == nullptr) {
+        return false;
+    }
+    return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+           ImGui::IsAnyItemActive();
+}
+
+// Called inside the main menu bar right after its first menu. Focusing the bar's window leaves
+// Dear ImGui's navigation on the window's main layer, but every entry of a menu bar is on the menu
+// layer, so arrows and Select found nothing to move from; choosing a menu item also closes the menus
+// and returns navigation to the main layer, after which EndMainMenuBar focuses another window.
+// Without a mouse the bar must always have a focused entry: the first menu when the bar opens or
+// whenever focus has left the bar.
+void KeepTopBarNavigable(ImGuiID firstMenuId, bool opening) {
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    ImGuiWindow* bar = ImGui::GetCurrentWindow();
+    if (!opening) {
+        if (g_exitPromptOpen || g_restartPromptOpen ||
+            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+            return;
+        }
+        if (g.NavWindow == bar && g.NavLayer == ImGuiNavLayer_Menu && g.NavId != 0) {
+            return;
+        }
+    }
+    ImGui::SetFocusID(firstMenuId, bar);
+    ImGui::SetNavCursorVisible(true);
+}
+#endif
+
 void DrawTopBar() {
     if (!g_topBarVisible) {
         return;
@@ -1607,7 +1644,8 @@ void DrawTopBar() {
 #if MKW_HOST_TVOS
     // Without a mouse, navigation needs a focused window to start from: give the
     // menu bar focus once each time the bar opens (it applies to the window
-    // BeginMainMenuBar creates next).
+    // BeginMainMenuBar creates next), and its first menu after that.
+    const bool topBarOpening = g_focusTopBarPending;
     if (g_focusTopBarPending) {
         ImGui::SetNextWindowFocus();
         g_focusTopBarPending = false;
@@ -1622,6 +1660,9 @@ void DrawTopBar() {
     });
     const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
     const std::string resolutionMenuLabel = std::string("Resolution: ") + resolutionLabel;
+#if MKW_HOST_TVOS
+    const ImGuiID firstMenuId = ImGui::GetID(resolutionMenuLabel.c_str());
+#endif
     if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
         for (const auto& resolution : kResolutions) {
             const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
@@ -1635,6 +1676,9 @@ void DrawTopBar() {
         }
         ImGui::EndMenu();
     }
+#if MKW_HOST_TVOS
+    KeepTopBarNavigable(firstMenuId, topBarOpening);
+#endif
 
     if (ImGui::BeginMenu("Graphics")) {
         DrawGraphicsSettings();
@@ -1854,7 +1898,15 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             } else if (g_exitPromptOpen) {
                 g_exitPromptOpen = false;
             } else if (g_topBarVisible) {
+#if MKW_HOST_TVOS
+                // Menu backs out one level at a time: an open menu or a held slider first (Dear
+                // ImGui gets the same Escape), then the bar itself.
+                if (!TopBarNavigationBusy()) {
+                    SetTopBarVisible(false);
+                }
+#else
                 SetTopBarVisible(false);
+#endif
             } else if (!ValveControllerConnected() && !SiriRemoteOwnsMenuButton()) {
                 // The Siri Remote's Menu button arrives as Escape; in the game it is Back, or
                 // Pause during a race (platform/siri_remote.h), so it does not open the prompt.

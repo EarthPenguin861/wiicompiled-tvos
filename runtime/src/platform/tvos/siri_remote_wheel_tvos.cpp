@@ -146,6 +146,7 @@ struct State {
     Clock::time_point trickRearm{};
     // Swipes (menu mode).
     bool touchActive = false;
+    bool anchorSideways = false;  // the frame the anchor below is in
     float anchorX = 0.0f;
     float anchorY = 0.0f;
     uint16_t swipeButton = 0;
@@ -197,8 +198,10 @@ uint16_t SwipeButtons(Sample sample) noexcept {
     }
     if (!sample.touching) {
         g_state.touchActive = false;
-    } else if (!g_state.touchActive) {
+    } else if (!g_state.touchActive || g_state.anchorSideways != g_state.sideways) {
+        // A new touch, or the remote was turned during one: the old anchor is in the other frame.
         g_state.touchActive = true;
+        g_state.anchorSideways = g_state.sideways;
         g_state.anchorX = sample.touchX;
         g_state.anchorY = sample.touchY;
     } else if (g_state.swipeReadsLeft == 0 && g_state.swipeGapLeft == 0) {
@@ -236,12 +239,70 @@ void UpdateSideways(const Sample& sample) noexcept {
                            : longAxis < kEnterLongAxis && shortAxis > kEnterShortAxis;
 }
 
+// Arrow keys sent for swipes carry this keyboard ID, so DropDoubledSwipeArrow can tell them from
+// SDL's own.
+constexpr SDL_KeyboardID kSwipeKeyboardId = 0x53495249u; // "SIRI"
+// One swipe is one step: an arrow from the other path within this time of the last one is the same
+// swipe.
+constexpr Uint64 kSwipeDedupeNs = 350'000'000;
+std::atomic<Uint64> g_lastSwipeArrowNs{0};   // our last arrow press
+std::atomic<Uint64> g_lastNativeArrowNs{0};  // SDL's last arrow press while the bar had the input
+std::atomic<bool> g_overlaySwipes{false};    // a motion remote is connected and the bar has the input
+
+bool IsArrow(SDL_Scancode code) noexcept {
+    return code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_LEFT ||
+           code == SDL_SCANCODE_RIGHT;
+}
+
+struct ChainedFilter {
+    SDL_EventFilter filter = nullptr;
+    void* userdata = nullptr;
+};
+ChainedFilter g_previousFilter;
+
+// SDL turns touch-surface swipes into arrow keys of its own as well (UISwipeGestureRecognizer in its
+// UIKit view, keyboard ID 0), when UIKit recognizes them. While the settings bar has the input a
+// swipe would then move two steps; SDL's arrow is dropped when one of ours just went out, and ours
+// is skipped when SDL's came first (SendOverlayKey). Arrows of other keyboards pass.
+bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 && IsArrow(event->key.scancode) &&
+        g_overlaySwipes.load(std::memory_order_relaxed)) {
+        const Uint64 now = SDL_GetTicksNS();
+        g_lastNativeArrowNs.store(now, std::memory_order_relaxed);
+        if (now - g_lastSwipeArrowNs.load(std::memory_order_relaxed) < kSwipeDedupeNs) {
+            return false;
+        }
+    }
+    const auto* previous = static_cast<const ChainedFilter*>(userdata);
+    return previous->filter == nullptr || previous->filter(previous->userdata, event);
+}
+
+void InstallSwipeArrowFilter() noexcept {
+    static bool installed = false;
+    if (installed) {
+        return;
+    }
+    installed = true;
+    if (!SDL_GetEventFilter(&g_previousFilter.filter, &g_previousFilter.userdata)) {
+        g_previousFilter = {};
+    }
+    SDL_SetEventFilter(DropDoubledSwipeArrow, &g_previousFilter);
+}
+
 // The settings bar and its prompts are navigated with arrow keys; a swipe there sends one, the
 // way a swipe sends a D-pad press to the game's menus. Dear ImGui's SDL3 backend drops key events
 // that name no window of its own, so the events carry the game window's ID.
 void SendOverlayKey(SDL_Scancode key) noexcept {
     if (key == g_state.overlayKey) {
         return;
+    }
+    if (key != SDL_SCANCODE_UNKNOWN &&
+        SDL_GetTicksNS() - g_lastNativeArrowNs.load(std::memory_order_relaxed) < kSwipeDedupeNs) {
+        // SDL already sent this swipe; let go of any held arrow and send nothing.
+        key = SDL_SCANCODE_UNKNOWN;
+        if (key == g_state.overlayKey) {
+            return;
+        }
     }
     SDL_Window* window = aurora_get_window();
     if (window == nullptr) {
@@ -253,6 +314,7 @@ void SendOverlayKey(SDL_Scancode key) noexcept {
         event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
         event.key.timestamp = SDL_GetTicksNS();
         event.key.windowID = windowId;
+        event.key.which = kSwipeKeyboardId;
         event.key.scancode = code;
         event.key.key = SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false);
         event.key.down = down;
@@ -262,6 +324,7 @@ void SendOverlayKey(SDL_Scancode key) noexcept {
         push(g_state.overlayKey, false);
     }
     if (key != SDL_SCANCODE_UNKNOWN) {
+        g_lastSwipeArrowNs.store(SDL_GetTicksNS(), std::memory_order_relaxed);
         push(key, true);
     }
     g_state.overlayKey = key;
@@ -474,7 +537,12 @@ void Apply(PADStatus* statuses) noexcept {
         KeepConnected(statuses[g_state.port]);
     }
     // The settings bar, a prompt or the startup screen own the input while they are open.
-    if (sample.remote && InputBindings::InputBlocked()) {
+    const bool overlaySwipes = sample.remote && InputBindings::InputBlocked();
+    if (overlaySwipes) {
+        InstallSwipeArrowFilter();
+    }
+    g_overlaySwipes.store(overlaySwipes, std::memory_order_relaxed);
+    if (overlaySwipes) {
         g_state.grabbed = false;
         // Swipes follow the TV whichever way the remote is held now, also when it was turned
         // after the bar opened.
