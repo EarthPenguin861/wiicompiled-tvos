@@ -2,9 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -646,9 +644,8 @@ inline std::optional<std::string> UpdateSettingText(const std::string& text, std
 inline bool WriteSetting(std::string_view section, std::string_view key, std::string_view value) {
     std::error_code ec;
     const auto path = ResolveConfigPath();
-    const bool exists = std::filesystem::exists(path, ec);
     std::string existing;
-    if (exists) {
+    if (std::filesystem::exists(path, ec)) {
         // An existing file that cannot be read is left alone: saving would replace it with a
         // config holding only this one setting. (An empty file reads fine.)
         bool read = false;
@@ -675,55 +672,14 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-    const auto writeTo = [&](const std::filesystem::path& file) {
-        std::ofstream output(file, std::ios::trunc);
-        if (!output) {
-            return false;
-        }
-        output << *updated;
-        output.close();  // close before checking, so a failed flush is caught too
-        return !output.fail();
-    };
-    // A plain file the app may write is replaced through a sibling file, so a failed save (a full
-    // disk, say) leaves the old file whole instead of truncated. Anything else (a symlink, or a file
-    // the app cannot write) is written in place as before, so the result is never more permissive
-    // than a direct write.
-    const bool replace = exists && !std::filesystem::is_symlink(path, ec) &&
-                         std::filesystem::is_regular_file(path, ec) && std::ofstream(path, std::ios::app).is_open();
-    bool saved = false;
-    bool replaced = false;
-    if (replace) {
-        static std::atomic<uint32_t> saveCount{0};
-        auto temporary = path;
-        temporary += ".tmp." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                     "." + std::to_string(saveCount.fetch_add(1, std::memory_order_relaxed));
-        const auto mode = std::filesystem::status(path, ec).permissions();
-        if (!ec && std::ofstream(temporary, std::ios::trunc).is_open()) {
-            replaced = true;
-            // Owner-only while the settings are written, then the old file's mode, so a private
-            // config never sits readable by others, even briefly.
-            std::filesystem::permissions(temporary,
-                                         std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
-            saved = !ec && writeTo(temporary);
-            if (saved) {
-                std::filesystem::permissions(temporary, mode, ec);
-                saved = !ec;
-            }
-            if (saved) {
-                std::filesystem::rename(temporary, path, ec);
-                saved = !ec;
-            }
-            if (!saved) {
-                std::filesystem::remove(temporary, ec);
-            }
-        }
+    std::ofstream output(path, std::ios::trunc);
+    if (!output) {
+        std::cerr << "[runtime-config] Unable to write " << PathToUtf8(path) << std::endl;
+        return false;
     }
-    if (!replaced) {
-        // No sibling file could be made (say, a read-only folder holding a writable config): write
-        // in place, as before.
-        saved = writeTo(path);
-    }
-    if (!saved) {
+    output << *updated;
+    output.close();  // close before checking, so a failed flush is caught too
+    if (output.fail()) {
         std::cerr << "[runtime-config] Unable to save " << PathToUtf8(path) << std::endl;
         return false;
     }
