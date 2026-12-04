@@ -63,6 +63,11 @@ bool SteeringLockOverridden() noexcept;
 // False when MKW_SIRI_REMOTE=0 turned the remote off for this launch.
 bool WheelEnabled() noexcept;
 
+// Called by the settings overlay whenever it starts or stops owning the input (the bar, a prompt or
+// the startup screen), so touch-surface swipes and SDL's own swipe arrows are paired from the first
+// event of an opening. Main thread.
+void SetOverlayOwnsInput(bool owns) noexcept;
+
 // One poll of the remote and the controllers around it (src/platform/tvos/siri_remote_tvos.mm).
 struct Sample {
     bool remote = false;               // a Siri Remote with motion sensors is connected

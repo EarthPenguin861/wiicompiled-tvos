@@ -257,7 +257,11 @@ std::atomic<Uint64> g_lastNativeArrow{0};  // SDL's, while the bar had the input
 // in Dear ImGui. Only a release within kSwipeDedupeNs counts, so a stale mark can never swallow a
 // later release and leave a key held.
 std::atomic<Uint64> g_droppedNativeArrow{0};
-std::atomic<bool> g_overlaySwipes{false};  // a motion remote is connected and the bar has the input
+// The settings bar (or a prompt) owns the input, set by the overlay the moment it opens or closes
+// (SetOverlayOwnsInput), and a motion remote is connected (each PADRead): the filter only pairs
+// arrows then.
+std::atomic<bool> g_overlayOwnsInput{false};
+std::atomic<bool> g_remoteConnected{false};
 
 bool IsArrow(SDL_Scancode code) noexcept {
     return code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_LEFT ||
@@ -274,14 +278,14 @@ bool SameSwipe(Uint64 stamp, Uint64 now, SDL_Scancode code) noexcept {
            now - (stamp & ~Uint64{0xFF}) < kSwipeDedupeNs;
 }
 
-// A short trace of the arrows in the settings bar, for telling which path a real remote's swipes
-// take (SDL's from UIKit, ours from the touch surface, or both).
-std::atomic<int> g_arrowTraceLeft{80};
-void TraceArrow(const char* what, SDL_Scancode code) noexcept {
-    if (g_arrowTraceLeft.fetch_sub(1, std::memory_order_relaxed) > 0) {
-        RT_LOGF("siri-remote", "settings bar arrow %s %s at %llu ms\n", what, SDL_GetScancodeName(code),
-                static_cast<unsigned long long>(SDL_GetTicksNS() / 1000000));
-    }
+// Counts of the settings bar's arrows while it is open, logged when it closes, for telling which
+// path a real remote's swipes take (SDL's from UIKit, ours from the touch surface, or both). Only
+// counted in the filter; written to the log outside it.
+enum ArrowCount { kSdlPassed, kSdlDropped, kTouchSent, kTouchSkipped, kArrowCountCount };
+std::atomic<int> g_arrowCounts[kArrowCountCount] = {};
+std::atomic<int> g_arrowSummariesLeft{20};
+void CountArrow(ArrowCount which) noexcept {
+    g_arrowCounts[which].fetch_add(1, std::memory_order_relaxed);
 }
 
 struct ChainedFilter {
@@ -300,7 +304,7 @@ bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
         return previous->filter == nullptr || previous->filter(previous->userdata, event);
     };
     if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 && IsArrow(event->key.scancode) &&
-        g_overlaySwipes.load(std::memory_order_relaxed)) {
+        g_overlayOwnsInput.load(std::memory_order_relaxed) && g_remoteConnected.load(std::memory_order_relaxed)) {
         const SDL_Scancode code = event->key.scancode;
         const Uint64 now = SDL_GetTicksNS();
         Uint64 ours = g_lastSwipeArrow.load(std::memory_order_relaxed);
@@ -309,13 +313,13 @@ bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
             // press is not recorded as SDL's, so neither can cancel a later swipe.
             g_lastSwipeArrow.compare_exchange_strong(ours, 0, std::memory_order_relaxed);
             g_droppedNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
-            TraceArrow("from SDL dropped (ours came first)", code);
+            CountArrow(kSdlDropped);
             return false;
         }
         if (!passPrevious()) {
             return false;
         }
-        TraceArrow("from SDL", code);
+        CountArrow(kSdlPassed);
         g_lastNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
         // A press of the marked arrow that passes owns the next release of that key.
         Uint64 dropped = g_droppedNativeArrow.load(std::memory_order_relaxed);
@@ -389,7 +393,7 @@ void SendOverlayKey(SDL_Scancode key) noexcept {
             // path's), and ours is skipped while this swipe holds it.
             g_lastNativeArrow.compare_exchange_strong(native, 0, std::memory_order_relaxed);
             g_state.suppressedKey = key;
-            TraceArrow("from the touch surface skipped (SDL's came first)", key);
+            CountArrow(kTouchSkipped);
             key = SDL_SCANCODE_UNKNOWN;
             if (key == g_state.overlayKey) {
                 return;
@@ -406,7 +410,7 @@ void SendOverlayKey(SDL_Scancode key) noexcept {
     if (key != SDL_SCANCODE_UNKNOWN && push(key, true)) {
         g_lastSwipeArrow.store(ArrowStamp(SDL_GetTicksNS(), key), std::memory_order_relaxed);
         g_state.overlayKey = key;
-        TraceArrow("from the touch surface", key);
+        CountArrow(kTouchSent);
     }
 }
 
@@ -564,6 +568,30 @@ bool SetSteering(int level) noexcept {
     }
 }
 
+void SetOverlayOwnsInput(bool owns) noexcept {
+    if (g_overlayOwnsInput.exchange(owns, std::memory_order_relaxed) == owns) {
+        return;
+    }
+    // A new opening, or a closing: a press of one opening must never pair with a swipe of another.
+    g_lastSwipeArrow.store(0, std::memory_order_relaxed);
+    g_lastNativeArrow.store(0, std::memory_order_relaxed);
+    if (owns) {
+        return;
+    }
+    int counts[kArrowCountCount];
+    bool any = false;
+    for (int i = 0; i < kArrowCountCount; ++i) {
+        counts[i] = g_arrowCounts[i].exchange(0, std::memory_order_relaxed);
+        any = any || counts[i] != 0;
+    }
+    if (any && g_arrowSummariesLeft.fetch_sub(1, std::memory_order_relaxed) > 0) {
+        RT_LOGF("siri-remote",
+                "settings bar closed; arrows while open: from SDL %d passed, %d dropped as doubles; "
+                "from the touch surface %d sent, %d skipped as doubles\n",
+                counts[kSdlPassed], counts[kSdlDropped], counts[kTouchSent], counts[kTouchSkipped]);
+    }
+}
+
 bool SteeringLockOverridden() noexcept {
     return GetSettings().lockOverride > 0.0f;
 }
@@ -617,17 +645,11 @@ void Apply(PADStatus* statuses) noexcept {
         KeepConnected(statuses[g_state.port]);
     }
     // The settings bar, a prompt or the startup screen own the input while they are open.
-    const bool overlaySwipes = sample.remote && InputBindings::InputBlocked();
-    if (overlaySwipes) {
+    g_remoteConnected.store(sample.remote, std::memory_order_relaxed);
+    if (sample.remote) {
         InstallSwipeArrowFilter();
     }
-    if (!overlaySwipes && g_overlaySwipes.load(std::memory_order_relaxed)) {
-        // The bar closed: a press of this opening must not pair with a swipe of the next one.
-        g_lastSwipeArrow.store(0, std::memory_order_relaxed);
-        g_lastNativeArrow.store(0, std::memory_order_relaxed);
-    }
-    g_overlaySwipes.store(overlaySwipes, std::memory_order_relaxed);
-    if (overlaySwipes) {
+    if (sample.remote && InputBindings::InputBlocked()) {
         g_state.grabbed = false;
         // Swipes follow the TV whichever way the remote is held now, also when it was turned
         // after the bar opened.

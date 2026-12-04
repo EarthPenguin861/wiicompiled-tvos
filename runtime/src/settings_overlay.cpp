@@ -1817,6 +1817,7 @@ void ApplyInputBlockState() {
     PADBlockInput(blocked);
     InputBindings::SetInputBlocked(blocked);
 #if MKW_HOST_TVOS
+    SiriRemote::SetOverlayOwnsInput(blocked);
     UpdateTvosMenuNavigation();
 #endif
 }
