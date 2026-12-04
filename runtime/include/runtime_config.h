@@ -646,24 +646,37 @@ inline std::optional<std::string> UpdateSettingText(const std::string& text, std
 inline bool WriteSetting(std::string_view section, std::string_view key, std::string_view value) {
     std::error_code ec;
     auto path = ResolveConfigPath();
-    // A symlinked config is saved where it points, so the link keeps working.
+    // A symlinked config (or a chain of links) is saved at the file it finally points to, so the
+    // links keep working.
     if (std::filesystem::is_symlink(path, ec)) {
-        auto target = std::filesystem::read_symlink(path, ec);
+        path = std::filesystem::weakly_canonical(path, ec);
         if (ec) {
-            std::cerr << "[runtime-config] Unable to follow " << PathToUtf8(path) << std::endl;
+            std::cerr << "[runtime-config] Unable to follow " << PathToUtf8(ResolveConfigPath()) << std::endl;
             return false;
         }
-        path = target.is_absolute() ? target : path.parent_path() / target;
     }
     std::string existing;
     if (std::filesystem::exists(path, ec)) {
-        // An existing file that cannot be read is left alone: saving would replace it with a
-        // config holding only this one setting. (An empty file reads fine.)
-        std::ifstream input(path, std::ios::binary);
-        if (input) {
-            existing.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        // An existing file that cannot be read, or that is read-only, is left alone: saving would
+        // replace it (with a config holding only this one setting, if it could not be read).
+        const auto perms = std::filesystem::status(path, ec).permissions();
+        if (ec || !std::filesystem::is_regular_file(path, ec) ||
+            (perms & std::filesystem::perms::owner_write) == std::filesystem::perms::none) {
+            std::cerr << "[runtime-config] " << PathToUtf8(path) << " is not a writable file; not saving"
+                      << std::endl;
+            return false;
         }
-        if (!input.is_open() || input.bad()) {
+        bool read = false;
+        try {
+            std::ifstream input(path, std::ios::binary);
+            if (input) {
+                existing.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+            }
+            read = input.is_open() && !input.bad();
+        } catch (const std::exception&) {
+            read = false;
+        }
+        if (!read) {
             std::cerr << "[runtime-config] Unable to read " << PathToUtf8(path) << "; not saving" << std::endl;
             return false;
         }
