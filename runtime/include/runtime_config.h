@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -643,18 +644,36 @@ inline std::optional<std::string> UpdateSettingText(const std::string& text, std
 // Update one TOML value without discarding unrelated settings or user-specific paths. This is
 // used by the in-game F10 settings bar. An unparseable file is left untouched.
 inline bool WriteSetting(std::string_view section, std::string_view key, std::string_view value) {
-    const auto path = ResolveConfigPath();
-    std::ostringstream existing;
-    if (std::ifstream input(path, std::ios::binary); input) {
-        existing << input.rdbuf();
+    std::error_code ec;
+    auto path = ResolveConfigPath();
+    // A symlinked config is saved where it points, so the link keeps working.
+    if (std::filesystem::is_symlink(path, ec)) {
+        auto target = std::filesystem::read_symlink(path, ec);
+        if (ec) {
+            std::cerr << "[runtime-config] Unable to follow " << PathToUtf8(path) << std::endl;
+            return false;
+        }
+        path = target.is_absolute() ? target : path.parent_path() / target;
     }
-    const auto updated = UpdateSettingText(existing.str(), section, key, value);
+    std::string existing;
+    if (std::filesystem::exists(path, ec)) {
+        // An existing file that cannot be read is left alone: saving would replace it with a
+        // config holding only this one setting. (An empty file reads fine.)
+        std::ifstream input(path, std::ios::binary);
+        if (input) {
+            existing.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        }
+        if (!input.is_open() || input.bad()) {
+            std::cerr << "[runtime-config] Unable to read " << PathToUtf8(path) << "; not saving" << std::endl;
+            return false;
+        }
+    }
+    const auto updated = UpdateSettingText(existing, section, key, value);
     if (!updated) {
         std::cerr << "[runtime-config] Not updating invalid " << PathToUtf8(path) << std::endl;
         return false;
     }
 
-    std::error_code ec;
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
@@ -673,6 +692,13 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     // setting is written to the new one.
     if (const auto status = std::filesystem::status(path, ec); !ec && std::filesystem::exists(status)) {
         std::filesystem::permissions(temporary, status.permissions(), ec);
+        if (ec) {
+            std::cerr << "[runtime-config] Unable to keep the permissions of " << PathToUtf8(path)
+                      << "; not saving" << std::endl;
+            output.close();
+            std::filesystem::remove(temporary, ec);
+            return false;
+        }
     }
     ec.clear();
     output << *updated;
