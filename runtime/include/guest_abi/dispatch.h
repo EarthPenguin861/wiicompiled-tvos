@@ -5,6 +5,7 @@
 #include "guest_abi/guest_region.h"
 #include "isa/ppc_isa_config.h"
 #include "isa/ppc_isa_cr.h"
+#include "platform/apple_target.h"
 
 #include <array>
 #include <atomic>
@@ -348,10 +349,13 @@ struct IsPureTypedNativeCpuCall<T, std::void_t<decltype(T::kPure)>> : std::bool_
 #include "guest_abi/native_cpu_calls.inc"
 
 // Direct-mapped thread-local memo in front of the sorted registry lookup every bctrl performs;
-// a miss just re-runs the sorted lookup. 512 entries (12 KiB) covers the per-frame indirect
+// a miss just re-runs the sorted lookup. 512 entries (8 KiB) covers the per-frame indirect
 // working set while staying L1/L2 resident, unlike 4096 which would thrash L2. Must stay a
 // power of two, the index masks with (size - 1).
-inline constexpr size_t kIndirectDispatchCacheEntries = 512;
+// The Apple TV HD (A8) measured ~400-500 raw-memo misses per drawn race frame at 512 entries
+// (MKW_PERF_STATS=2), with FindRawByAddressPtrMiss ~0.9% of game-thread samples; tvOS uses 2048
+// (32 KiB per memo per thread) to cut those misses.
+inline constexpr size_t kIndirectDispatchCacheEntries = MKW_HOST_TVOS ? 2048 : 512;
 
 // Namespace-scope `inline thread_local`, not function-local `static thread_local`, to avoid a
 // thread-static init epoch check on every bctrl (same as g_currentCpuContext in guest_abi/cpu_context.h).
@@ -377,7 +381,7 @@ inline thread_local IndirectRawDispatchMemoEntry
 // (Fibonacci hashing); 0 keeps the old low-bit index (MKW_DISPATCH_MEMO_HIGH_BITS=0, for A/B).
 // Both indices compare the full address. Publish the shift with the registry so a
 // probe needs only one global load for both publication and indexing.
-inline constexpr uint8_t kIndirectDispatchMemoHighShift = 23;
+inline constexpr uint8_t kIndirectDispatchMemoHighShift = MKW_HOST_TVOS ? 21 : 23;
 static_assert((uint64_t{1} << (32 - kIndirectDispatchMemoHighShift)) == kIndirectDispatchCacheEntries);
 
 MKW_PPC_FORCE_INLINE size_t IndirectDispatchMemoIndex(uint32_t address, uint8_t shift) noexcept {
