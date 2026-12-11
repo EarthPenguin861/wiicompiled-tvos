@@ -316,7 +316,9 @@ inline void EnsureConfigFile() {
               "[video]\n"
               "widescreen = true\n"
               "force_aspect = false\n"
-              "resolution_multiplier = 1.0\n"
+              "# resolution_multiplier: 0 (window size), 1, 1.5, 2, 3, 4, 6 or 8. Unset, it is 1, or\n"
+              "# 1.5 on an Apple TV 4K; the settings bar saves a choice here.\n"
+              "# resolution_multiplier = 1.0\n"
               "frame_interpolation_fps = 0\n"
               "display_mode = \"windowed\"\n"
               "graphics_api = \"auto\"\n"
@@ -1001,7 +1003,7 @@ inline bool GxOverlapEnabled(bool fallback) {
 
 // [video] race_30fps: one- and two-player races in the game's own 30 fps mode (two game updates
 // per drawn frame), for hosts too slow to draw 60 frames per second. Not in the default file; the
-// fallback is per platform (on for the Apple TV). Chosen in the settings bar.
+// fallback is per device (on for the Apple TV HD only). Chosen in the settings bar.
 inline bool Race30FpsEnabled(bool fallback = false) {
     return Get().race30Fps.value_or(fallback);
 }

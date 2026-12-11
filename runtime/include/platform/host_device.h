@@ -1,7 +1,8 @@
 #pragma once
 
 // Which Apple TV the app runs on, for per-device defaults. Every default it picks is only a
-// fallback: a value saved in Config.toml (or chosen in the settings bar) always wins.
+// fallback: a value saved in Config.toml (or chosen in the settings bar) wins, and the launch
+// overrides (MKW_RACE_30FPS, MKW_NO_PARTICLES, MKW_MAX_ANISOTROPY) win over both.
 //
 // The Apple TV HD (A8, 2 cores, hw.machine "AppleTV5,3") is the slowest model and the one the
 // tvOS defaults were tuned on. Every Apple TV 4K (A10X "AppleTV6,2", A12 "AppleTV11,1", A15
