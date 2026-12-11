@@ -167,9 +167,9 @@ Things to know:
 ### Apple TV 4K defaults
 
 The app checks which Apple TV it runs on (`runtime/include/platform/host_device.h`). The Apple TV
-HD gets the cuts it needs: 30 fps races, no particle effects, the Wii's 640x528 picture and 4x
-texture filtering. Every Apple TV 4K races at the console's 60 fps with particle effects, a 1.5x
-picture (960x792) and full texture filtering. Shadows stay off on both. These are only defaults: a
+HD gets the cuts it needs: 30 fps races, no shadows or particle effects, the Wii's 640x528 picture and 4x
+texture filtering. Every Apple TV 4K races at the console's 60 fps with shadows, particle effects, a 1.5x
+picture (960x792) and full texture filtering. These are only defaults: a
 value chosen in the settings bar is saved and wins. The startup log names the choice
 (`deviceTier=appletv-4k`), and `MKW_DEVICE_TIER=hd` or `=4k` forces it. For the best code on a 4K
 only, build with `cpu=apple-a10` (first generation and later).

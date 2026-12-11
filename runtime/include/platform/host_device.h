@@ -2,12 +2,12 @@
 
 // Which Apple TV the app runs on, for per-device defaults. Every default it picks is only a
 // fallback: a value saved in Config.toml (or chosen in the settings bar) wins, and the launch
-// overrides (MKW_RACE_30FPS, MKW_NO_PARTICLES, MKW_MAX_ANISOTROPY) win over both.
+// overrides (MKW_RACE_30FPS, MKW_NO_SHADOWS, MKW_NO_PARTICLES, MKW_MAX_ANISOTROPY) win over both.
 //
 // The Apple TV HD (A8, 2 cores, hw.machine "AppleTV5,3") is the slowest model and the one the
 // tvOS defaults were tuned on. Every Apple TV 4K (A10X "AppleTV6,2", A12 "AppleTV11,1", A15
 // "AppleTV14,1" and later) has at least twice its CPU and GPU speed, so it gets the console's own
-// 60 fps races, particle effects, a sharper picture and full texture filtering.
+// 60 fps races, shadows, particle effects, a sharper picture and full texture filtering.
 // MKW_DEVICE_TIER=hd or =4k forces the choice (for testing the other tier's defaults).
 
 #include "platform/apple_target.h"
