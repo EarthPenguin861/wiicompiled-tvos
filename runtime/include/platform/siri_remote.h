@@ -17,8 +17,8 @@ class RemoteHost;
 // Menu mode (everywhere the remote is not driving): swipe = D-pad (one step per swipe), click = A,
 // Menu = B (back), or Start (pause) during a race. Play/Pause keeps opening the settings bar.
 //
-// Held sideways (touch surface at the left or right end, face toward you or tilted back), swipes
-// follow the TV: a swipe to the right is Right.
+// Swipes are tvOS's own (as in the Apple TV's menus), in the remote's frame: hold it upright to
+// swipe in menus.
 //
 // Wheel mode, during a race: hold the remote sideways like a Wii Remote in a Wii Wheel and click
 // once to take the wheel. It then drives its port, however far it is turned, until Menu pauses or
@@ -64,8 +64,8 @@ bool SteeringLockOverridden() noexcept;
 bool WheelEnabled() noexcept;
 
 // Called by the settings overlay whenever it starts or stops owning the input (the bar, a prompt or
-// the startup screen), so touch-surface swipes and SDL's own swipe arrows are paired from the first
-// event of an opening. Main thread.
+// the startup screen): its swipes then stay arrow keys for the overlay and never step the game.
+// Main thread.
 void SetOverlayOwnsInput(bool owns) noexcept;
 
 // One poll of the remote and the controllers around it (src/platform/tvos/siri_remote_tvos.mm).

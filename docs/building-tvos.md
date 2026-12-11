@@ -191,7 +191,8 @@ only, build with `cpu=apple-a10` (first generation and later).
   controller is connected, otherwise the next free player (with one controller it is player 2), so
   a controller and the remote can race each other. Its player is only chosen outside races.
   - **Menus:** swipe to move (one step per swipe), click to select (A), Menu to go back (B).
-  - Held sideways, swipes follow the TV (a swipe toward the TV's right is Right).
+  - Swipes are recognized by tvOS itself, as in the Apple TV's own menus, so hold the remote
+    upright to swipe.
   - **Races:** hold it sideways like a Wii Remote in a Wii Wheel (face toward you or tilted back)
     and **click once to take the wheel** (a remote lying on its side never takes over). It then
     drives its player however far you turn it, until you pause or the race ends:

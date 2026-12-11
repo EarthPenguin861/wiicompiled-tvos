@@ -13,11 +13,8 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 
-#include <aurora/aurora.h>
 #include <SDL3/SDL_events.h>
-#include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_timer.h>
-#include <SDL3/SDL_video.h>
 #include <dolphin/pad.h>
 
 #include <algorithm>
@@ -44,8 +41,6 @@ constexpr float kLeaveShortAxis = 0.15f;
 constexpr float kItemAim = 0.35f;
 constexpr auto kTrickPress = std::chrono::milliseconds(120);
 constexpr auto kTrickRearm = std::chrono::milliseconds(450);
-// A swipe is the finger moving this far (the surface spans -1..1) from where it last stepped.
-constexpr float kSwipeStep = 0.45f;
 // A swipe holds its D-pad direction for this many PADReads, then releases it for at least one, so
 // every swipe reaches the game as its own press.
 constexpr int kSwipePressReads = 2;
@@ -145,16 +140,9 @@ struct State {
     Clock::time_point trickUntil{};
     Clock::time_point trickRearm{};
     // Swipes (menu mode).
-    bool touchActive = false;
-    bool anchorSideways = false;  // the frame the anchor below is in
-    float anchorX = 0.0f;
-    float anchorY = 0.0f;
     uint16_t swipeButton = 0;
     int swipeReadsLeft = 0;
     int swipeGapLeft = 0;
-    SDL_Scancode overlayKey = SDL_SCANCODE_UNKNOWN; // arrow key a swipe holds down in the settings bar
-    SDL_Scancode suppressedKey = SDL_SCANCODE_UNKNOWN; // a swipe's arrow SDL already sent (not repeated)
-    bool releasePending = false;  // the queue refused overlayKey's release; it is retried first
 };
 
 State g_state;
@@ -180,44 +168,48 @@ int8_t StickFromDegrees(float degrees, const Settings& settings) noexcept {
     return static_cast<int8_t>(std::lround((degrees < 0.0f ? -amount : amount) * 127.0f));
 }
 
+// Swipes come from tvOS's own swipe recognizer, which SDL turns into arrow keys (keyboard ID 0,
+// UISwipeGestureRecognizer in its UIKit view). The settings bar reads them as arrow keys; the
+// game's menus get them here as D-pad presses. The touch surface's raw positions are not used for
+// swipes: on the first-generation remote they stepped the wrong way (a turn of the remote between
+// two samples, or the thumb moving into place, read as a swipe), where tvOS never did.
+//
+// The newest swipe not yet taken by PADRead: SDL_GetTicksNS with the low byte cleared, and the
+// D-pad button's index in the low byte. Written by the event filter (main thread, from UIKit),
+// read by PADRead (also the main thread); atomic so the filter is safe on any thread.
+std::atomic<Uint64> g_pendingSwipe{0};
+// A swipe PADRead has not taken by then (a screen that reads no pads) is dropped, so it can never
+// step a later menu.
+constexpr Uint64 kSwipeExpiryNs = 300'000'000;
+// The settings bar (or a prompt) owns the input: its swipes are arrow keys for the bar only.
+std::atomic<bool> g_overlayOwnsInput{false};
+
+constexpr uint16_t kSwipeButtons[] = {PAD_BUTTON_UP, PAD_BUTTON_DOWN, PAD_BUTTON_LEFT, PAD_BUTTON_RIGHT};
+
+int SwipeIndex(SDL_Scancode code) noexcept {
+    switch (code) {
+    case SDL_SCANCODE_UP: return 0;
+    case SDL_SCANCODE_DOWN: return 1;
+    case SDL_SCANCODE_LEFT: return 2;
+    case SDL_SCANCODE_RIGHT: return 3;
+    default: return -1;
+    }
+}
+
 void ResetSwipe() noexcept {
-    g_state.touchActive = false;
+    g_pendingSwipe.store(0, std::memory_order_relaxed);
     g_state.swipeButton = 0;
     g_state.swipeReadsLeft = 0;
     g_state.swipeGapLeft = 0;
 }
 
-// One D-pad press per swipe step, from the finger's movement since the last step. The touch
-// surface reports positions in the upright remote's frame; held sideways they are turned into the
-// player's, so a swipe toward the TV's right is Right whichever way round the remote is.
-uint16_t SwipeButtons(Sample sample) noexcept {
-    if (g_state.sideways) {
-        const float side = Side(sample);
-        const float x = sample.touchX;
-        const float y = sample.touchY;
-        sample.touchX = side * y;
-        sample.touchY = -side * x;
-    }
-    if (!sample.touching) {
-        g_state.touchActive = false;
-    } else if (!g_state.touchActive || g_state.anchorSideways != g_state.sideways) {
-        // A new touch, or the remote was turned during one: the old anchor is in the other frame.
-        g_state.touchActive = true;
-        g_state.anchorSideways = g_state.sideways;
-        g_state.anchorX = sample.touchX;
-        g_state.anchorY = sample.touchY;
-    } else if (g_state.swipeReadsLeft == 0 && g_state.swipeGapLeft == 0) {
-        const float dx = sample.touchX - g_state.anchorX;
-        const float dy = sample.touchY - g_state.anchorY;
-        if (std::max(std::fabs(dx), std::fabs(dy)) >= kSwipeStep) {
-            if (std::fabs(dx) > std::fabs(dy)) {
-                g_state.swipeButton = dx > 0.0f ? PAD_BUTTON_RIGHT : PAD_BUTTON_LEFT;
-            } else {
-                g_state.swipeButton = dy > 0.0f ? PAD_BUTTON_UP : PAD_BUTTON_DOWN;
-            }
+// One D-pad press per swipe: held for kSwipePressReads reads, then released for kSwipeGapReads.
+uint16_t SwipeButtons() noexcept {
+    if (g_state.swipeReadsLeft == 0 && g_state.swipeGapLeft == 0) {
+        const Uint64 pending = g_pendingSwipe.exchange(0, std::memory_order_relaxed);
+        if (pending != 0 && SDL_GetTicksNS() - (pending & ~Uint64{0xFF}) < kSwipeExpiryNs) {
+            g_state.swipeButton = kSwipeButtons[pending & 0x3];
             g_state.swipeReadsLeft = kSwipePressReads;
-            g_state.anchorX = sample.touchX;
-            g_state.anchorY = sample.touchY;
         }
     }
     if (g_state.swipeReadsLeft > 0) {
@@ -232,112 +224,30 @@ uint16_t SwipeButtons(Sample sample) noexcept {
     return 0;
 }
 
-// Held sideways, with hysteresis (see kEnterLongAxis).
-void UpdateSideways(const Sample& sample) noexcept {
-    const float longAxis = std::fabs(sample.gravity[1]);
-    const float shortAxis = std::fabs(sample.gravity[0]);
-    g_state.sideways = g_state.sideways
-                           ? longAxis < kLeaveLongAxis && shortAxis > kLeaveShortAxis
-                           : longAxis < kEnterLongAxis && shortAxis > kEnterShortAxis;
-}
-
-// Arrow keys sent for swipes carry this keyboard ID, so DropDoubledSwipeArrow can tell them from
-// SDL's own.
-constexpr SDL_KeyboardID kSwipeKeyboardId = 0x53495249u; // "SIRI"
-// One swipe is one step: an arrow in the same direction from the other path within this time of
-// the last one is the same swipe.
-constexpr Uint64 kSwipeDedupeNs = 350'000'000;
-// The last arrow press of each path: when (SDL_GetTicksNS, low byte cleared) and which arrow (low
-// byte), in one word so the pair is always read whole. Both paths run on the main thread (UIKit
-// delivers SDL's, PADRead sends ours); the atomics keep the filter safe on any thread.
-std::atomic<Uint64> g_lastSwipeArrow{0};   // ours
-std::atomic<Uint64> g_lastNativeArrow{0};  // SDL's, while the bar had the input
-// SDL's arrow whose press was dropped (stamped like the two above): its automatic release, which
-// SDL sends on its next event pump, is dropped too, or it would let go of our arrow of the same key
-// in Dear ImGui. Only a release within kSwipeDedupeNs counts, so a stale mark can never swallow a
-// later release and leave a key held.
-std::atomic<Uint64> g_droppedNativeArrow{0};
-// The settings bar (or a prompt) owns the input, set by the overlay the moment it opens or closes
-// (SetOverlayOwnsInput), and a motion remote is connected (each PADRead): the filter only pairs
-// arrows then.
-std::atomic<bool> g_overlayOwnsInput{false};
-std::atomic<bool> g_remoteConnected{false};
-
-bool IsArrow(SDL_Scancode code) noexcept {
-    return code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_LEFT ||
-           code == SDL_SCANCODE_RIGHT;
-}
-
-Uint64 ArrowStamp(Uint64 now, SDL_Scancode code) noexcept {
-    return (now & ~Uint64{0xFF}) | static_cast<Uint64>(code & 0xFF);
-}
-
-// True when `stamp` is a press of `code` less than kSwipeDedupeNs before `now`.
-bool SameSwipe(Uint64 stamp, Uint64 now, SDL_Scancode code) noexcept {
-    return stamp != 0 && static_cast<SDL_Scancode>(stamp & 0xFF) == code &&
-           now - (stamp & ~Uint64{0xFF}) < kSwipeDedupeNs;
-}
-
-// Counts of the settings bar's arrows while it is open, logged when it closes, for telling which
-// path a real remote's swipes take (SDL's from UIKit, ours from the touch surface, or both). Only
-// counted in the filter; written to the log outside it.
-enum ArrowCount { kSdlPassed, kSdlDropped, kTouchSent, kTouchSkipped, kArrowCountCount };
-std::atomic<int> g_arrowCounts[kArrowCountCount] = {};
-std::atomic<int> g_arrowSummariesLeft{20};
-void CountArrow(ArrowCount which) noexcept {
-    g_arrowCounts[which].fetch_add(1, std::memory_order_relaxed);
-}
-
 struct ChainedFilter {
     SDL_EventFilter filter = nullptr;
     void* userdata = nullptr;
 };
 ChainedFilter g_previousFilter;
 
-// SDL turns touch-surface swipes into arrow keys of its own as well (UISwipeGestureRecognizer in its
-// UIKit view, keyboard ID 0), when UIKit recognizes them. While the settings bar has the input a
-// swipe would then move two steps; SDL's arrow is dropped when one of ours just went out, and ours
-// is skipped when SDL's came first (SendOverlayKey). Arrows of other keyboards pass.
-bool SDLCALL DropDoubledSwipeArrow(void* userdata, SDL_Event* event) {
+// Notes each swipe arrow SDL sends while the game, not the settings bar, has the input. Every event
+// still goes on to SDL's queue (and to a filter installed before this one).
+bool SDLCALL NoteSwipeArrow(void* userdata, SDL_Event* event) {
     const auto* previous = static_cast<const ChainedFilter*>(userdata);
-    const auto passPrevious = [previous, event] {
-        return previous->filter == nullptr || previous->filter(previous->userdata, event);
-    };
-    if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 && IsArrow(event->key.scancode) &&
-        g_overlayOwnsInput.load(std::memory_order_relaxed) && g_remoteConnected.load(std::memory_order_relaxed)) {
-        const SDL_Scancode code = event->key.scancode;
-        const Uint64 now = SDL_GetTicksNS();
-        Uint64 ours = g_lastSwipeArrow.load(std::memory_order_relaxed);
-        if (SameSwipe(ours, now, code)) {
-            // Ours already stepped for this swipe. The two pair up: our stamp is used up and this
-            // press is not recorded as SDL's, so neither can cancel a later swipe.
-            g_lastSwipeArrow.compare_exchange_strong(ours, 0, std::memory_order_relaxed);
-            g_droppedNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
-            CountArrow(kSdlDropped);
-            return false;
-        }
-        if (!passPrevious()) {
-            return false;
-        }
-        CountArrow(kSdlPassed);
-        g_lastNativeArrow.store(ArrowStamp(now, code), std::memory_order_relaxed);
-        // A press of the marked arrow that passes owns the next release of that key.
-        Uint64 dropped = g_droppedNativeArrow.load(std::memory_order_relaxed);
-        if (dropped != 0 && static_cast<SDL_Scancode>(dropped & 0xFF) == code) {
-            g_droppedNativeArrow.compare_exchange_strong(dropped, 0, std::memory_order_relaxed);
-        }
-        return true;
-    } else if (event->type == SDL_EVENT_KEY_UP && event->key.which == 0 && IsArrow(event->key.scancode)) {
-        Uint64 dropped = g_droppedNativeArrow.load(std::memory_order_relaxed);
-        if (SameSwipe(dropped, SDL_GetTicksNS(), event->key.scancode) &&
-            g_droppedNativeArrow.compare_exchange_strong(dropped, 0, std::memory_order_relaxed)) {
-            return false;
+    if (previous->filter != nullptr && !previous->filter(previous->userdata, event)) {
+        return false;
+    }
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 &&
+        !g_overlayOwnsInput.load(std::memory_order_relaxed)) {
+        if (const int index = SwipeIndex(event->key.scancode); index >= 0) {
+            g_pendingSwipe.store((SDL_GetTicksNS() & ~Uint64{0xFF}) | static_cast<Uint64>(index),
+                                 std::memory_order_relaxed);
         }
     }
-    return passPrevious();
+    return true;
 }
 
-void InstallSwipeArrowFilter() noexcept {
+void InstallSwipeFilter() noexcept {
     static bool installed = false;
     if (installed) {
         return;
@@ -346,82 +256,16 @@ void InstallSwipeArrowFilter() noexcept {
     if (!SDL_GetEventFilter(&g_previousFilter.filter, &g_previousFilter.userdata)) {
         g_previousFilter = {};
     }
-    SDL_SetEventFilter(DropDoubledSwipeArrow, &g_previousFilter);
+    SDL_SetEventFilter(NoteSwipeArrow, &g_previousFilter);
 }
 
-// The settings bar and its prompts are navigated with arrow keys; a swipe there sends one, the
-// way a swipe sends a D-pad press to the game's menus. Dear ImGui's SDL3 backend drops key events
-// that name no window of its own, so the events carry the game window's ID.
-void SendOverlayKey(SDL_Scancode key) noexcept {
-    SDL_Window* window = aurora_get_window();
-    if (window == nullptr) {
-        window = SDL_GetKeyboardFocus();
-    }
-    const SDL_WindowID windowId = window != nullptr ? SDL_GetWindowID(window) : 0;
-    const auto push = [windowId](SDL_Scancode code, bool down) {
-        SDL_Event event{};
-        event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
-        event.key.timestamp = SDL_GetTicksNS();
-        event.key.windowID = windowId;
-        event.key.which = kSwipeKeyboardId;
-        event.key.scancode = code;
-        event.key.key = SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false);
-        event.key.down = down;
-        return SDL_PushEvent(&event);
-    };
-    if (g_state.releasePending) {
-        // The queue refused this release before: send it before anything else.
-        if (!push(g_state.overlayKey, false)) {
-            return;
-        }
-        g_state.overlayKey = SDL_SCANCODE_UNKNOWN;
-        g_state.releasePending = false;
-    }
-    if (key != g_state.suppressedKey) {
-        g_state.suppressedKey = SDL_SCANCODE_UNKNOWN;
-    } else if (key != SDL_SCANCODE_UNKNOWN) {
-        // The rest of a press SDL already sent for this swipe.
-        key = SDL_SCANCODE_UNKNOWN;
-    }
-    if (key == g_state.overlayKey) {
-        return;
-    }
-    if (key != SDL_SCANCODE_UNKNOWN) {
-        Uint64 native = g_lastNativeArrow.load(std::memory_order_relaxed);
-        if (SameSwipe(native, SDL_GetTicksNS(), key)) {
-            // SDL already sent this swipe: the two pair up (each cancels at most one of the other
-            // path's), and ours is skipped while this swipe holds it.
-            g_lastNativeArrow.compare_exchange_strong(native, 0, std::memory_order_relaxed);
-            g_state.suppressedKey = key;
-            CountArrow(kTouchSkipped);
-            key = SDL_SCANCODE_UNKNOWN;
-            if (key == g_state.overlayKey) {
-                return;
-            }
-        }
-    }
-    if (g_state.overlayKey != SDL_SCANCODE_UNKNOWN) {
-        if (!push(g_state.overlayKey, false)) {
-            g_state.releasePending = true; // retried first on the next read
-            return;
-        }
-        g_state.overlayKey = SDL_SCANCODE_UNKNOWN;
-    }
-    if (key != SDL_SCANCODE_UNKNOWN && push(key, true)) {
-        g_lastSwipeArrow.store(ArrowStamp(SDL_GetTicksNS(), key), std::memory_order_relaxed);
-        g_state.overlayKey = key;
-        CountArrow(kTouchSent);
-    }
-}
-
-SDL_Scancode ArrowForSwipe(uint16_t button) noexcept {
-    switch (button) {
-    case PAD_BUTTON_LEFT: return SDL_SCANCODE_LEFT;
-    case PAD_BUTTON_RIGHT: return SDL_SCANCODE_RIGHT;
-    case PAD_BUTTON_UP: return SDL_SCANCODE_UP;
-    case PAD_BUTTON_DOWN: return SDL_SCANCODE_DOWN;
-    default: return SDL_SCANCODE_UNKNOWN;
-    }
+// Held sideways, with hysteresis (see kEnterLongAxis).
+void UpdateSideways(const Sample& sample) noexcept {
+    const float longAxis = std::fabs(sample.gravity[1]);
+    const float shortAxis = std::fabs(sample.gravity[0]);
+    g_state.sideways = g_state.sideways
+                           ? longAxis < kLeaveLongAxis && shortAxis > kLeaveShortAxis
+                           : longAxis < kEnterLongAxis && shortAxis > kEnterShortAxis;
 }
 
 // The remote is a player of its own: port 1 when no controller is connected, otherwise the first
@@ -457,7 +301,7 @@ void UpdatePort(const PADStatus* statuses) noexcept {
 // Menu mode: the remote's presses are added to its port.
 // `menuButton` is B (back) in menus and the pause menu, Start (pause) during a race.
 void ApplyMenuButtons(PADStatus& pad, const Sample& sample, uint16_t menuButton) noexcept {
-    uint16_t buttons = SwipeButtons(sample);
+    uint16_t buttons = SwipeButtons();
     if (sample.click) {
         buttons |= PAD_BUTTON_A;
         pad.analogA = 255;
@@ -569,26 +413,9 @@ bool SetSteering(int level) noexcept {
 }
 
 void SetOverlayOwnsInput(bool owns) noexcept {
-    if (g_overlayOwnsInput.exchange(owns, std::memory_order_relaxed) == owns) {
-        return;
-    }
-    // A new opening, or a closing: a press of one opening must never pair with a swipe of another.
-    g_lastSwipeArrow.store(0, std::memory_order_relaxed);
-    g_lastNativeArrow.store(0, std::memory_order_relaxed);
-    if (owns) {
-        return;
-    }
-    int counts[kArrowCountCount];
-    bool any = false;
-    for (int i = 0; i < kArrowCountCount; ++i) {
-        counts[i] = g_arrowCounts[i].exchange(0, std::memory_order_relaxed);
-        any = any || counts[i] != 0;
-    }
-    if (any && g_arrowSummariesLeft.fetch_sub(1, std::memory_order_relaxed) > 0) {
-        RT_LOGF("siri-remote",
-                "settings bar closed; arrows while open: from SDL %d passed, %d dropped as doubles; "
-                "from the touch surface %d sent, %d skipped as doubles\n",
-                counts[kSdlPassed], counts[kSdlDropped], counts[kTouchSent], counts[kTouchSkipped]);
+    if (g_overlayOwnsInput.exchange(owns, std::memory_order_relaxed) != owns) {
+        // A swipe from before the bar opened (or closed) must not step the game afterwards.
+        g_pendingSwipe.store(0, std::memory_order_relaxed);
     }
 }
 
@@ -644,20 +471,16 @@ void Apply(PADStatus* statuses) noexcept {
         }
         KeepConnected(statuses[g_state.port]);
     }
-    // The settings bar, a prompt or the startup screen own the input while they are open.
-    g_remoteConnected.store(sample.remote, std::memory_order_relaxed);
     if (sample.remote) {
-        InstallSwipeArrowFilter();
+        InstallSwipeFilter();
     }
+    // The settings bar, a prompt or the startup screen own the input while they are open; their
+    // swipes reach them as SDL's arrow keys.
     if (sample.remote && InputBindings::InputBlocked()) {
         g_state.grabbed = false;
-        // Swipes follow the TV whichever way the remote is held now, also when it was turned
-        // after the bar opened.
-        UpdateSideways(sample);
-        SendOverlayKey(ArrowForSwipe(SwipeButtons(sample)));
+        ResetSwipe();
         return;
     }
-    SendOverlayKey(SDL_SCANCODE_UNKNOWN);
     if (!sample.remote) {
         g_state.grabbed = false;
         ResetSwipe();
