@@ -82,6 +82,7 @@
 #include "runtime_product.h"
 #include "recomp_mod_loader.h"
 #include "platform/apple_target.h"
+#include "platform/host_device.h"
 #if MKW_HOST_TVOS
 #include "platform/tvos_app.h"
 #endif
@@ -1448,8 +1449,11 @@ int RuntimeMain(int argc, char** argv) {
 #if MKW_HOST_TVOS
         // The Wii filters a GX_ANISO_4 texture with at most four samples. Aurora's PC default
         // (16, and 8 for GX_ANISO_2) multiplies the cost of every road and floor texture seen at a
-        // grazing angle, which the Apple TV HD's GPU pays on every frame; use the console's limit.
-        auroraConfig.maxTextureAnisotropy = 4;
+        // grazing angle, which the Apple TV HD's GPU pays on every frame; use the console's limit
+        // there. An Apple TV 4K keeps Aurora's sharper default.
+        if (HostDevice::IsSlowAppleTv()) {
+            auroraConfig.maxTextureAnisotropy = 4;
+        }
 #endif
         // MKW_MAX_ANISOTROPY=1..16 overrides the limit (for measuring its cost).
         if (const char* anisotropy = std::getenv("MKW_MAX_ANISOTROPY")) {
@@ -1459,7 +1463,7 @@ int RuntimeMain(int argc, char** argv) {
             }
         }
         auroraConfig.desiredBackend = BACKEND_AUTO;
-        const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(1.0f);
+        const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(HostDevice::DefaultResolutionMultiplier());
         ConfigureMkwDynamicAspect(configWidescreen, forceAspect,
                                   auroraConfig.windowWidth, auroraConfig.windowHeight);
         VISetFrameBufferScale(resolutionMultiplier);
@@ -1538,6 +1542,7 @@ int RuntimeMain(int argc, char** argv) {
                   << " force_aspect=" << (forceAspect ? "true" : "false")
                   << " SCGetAspectRatio=" << (configWidescreen ? 1 : 0)
                   << " resolutionMultiplier=" << resolutionMultiplier
+                  << " deviceTier=" << (HostDevice::IsAppleTv4K() ? "appletv-4k" : (MKW_HOST_TVOS ? "appletv-hd" : "desktop"))
                   << " window=" << auroraInfo.windowSize.width << "x" << auroraInfo.windowSize.height
                   << " native=" << auroraInfo.windowSize.native_fb_width << "x"
                   << auroraInfo.windowSize.native_fb_height

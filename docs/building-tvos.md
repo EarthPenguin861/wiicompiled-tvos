@@ -164,6 +164,16 @@ Things to know:
   3 GB. Its Docker host needs `avahi-daemon`, and it has no login of its own, so keep it on a trusted
   network.
 
+### Apple TV 4K defaults
+
+The app checks which Apple TV it runs on (`runtime/include/platform/host_device.h`). The Apple TV
+HD gets the cuts it needs: 30 fps races, no particle effects, the Wii's 640x528 picture and 4x
+texture filtering. Every Apple TV 4K races at the console's 60 fps with particle effects, a 1.5x
+picture (960x792) and full texture filtering. Shadows stay off on both. These are only defaults: a
+value chosen in the settings bar is saved and wins. The startup log names the choice
+(`deviceTier=appletv-4k`), and `MKW_DEVICE_TIER=hd` or `=4k` forces it. For the best code on a 4K
+only, build with `cpu=apple-a10` (first generation and later).
+
 ## Controls
 
 - **Playing:** a controller is mapped to the GameCube controller, exactly as on desktop builds.
@@ -388,7 +398,7 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   that share of the game's own, so AX stops its lowest-priority voices sooner (the Wii's own voice
   culling). 100, the default, leaves it untouched.
 - `MKW_RACE_30FPS=0/1` sets the starting value of the "30 fps races" setting (`[video] race_30fps`, on
-  by default on the Apple TV) for that launch, in place of the saved one; the settings bar can still
+  by default on the Apple TV HD only) for that launch, in place of the saved one; the settings bar can still
   change it, and a change there is saved. With it on, one- and two-player races use the game's own 3-4 player
   mode, two game updates per drawn frame, so the race runs nearer real speed at fewer drawn frames.
 - `MKW_MATH_NATIVES=0` turns off the native `PSMTXConcat` / `PSMTXMultVec`

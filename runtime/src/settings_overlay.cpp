@@ -14,6 +14,7 @@
 #include "runtime_log.h"
 #include "wiimote_host.h"
 #include "platform/apple_target.h"
+#include "platform/host_device.h"
 #if MKW_HOST_TVOS
 #include "platform/siri_remote.h"
 #endif
@@ -112,7 +113,7 @@ bool g_exitPromptOpen = false;
 bool g_restartPromptOpen = false;
 bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
 int g_controllerPort = 0;
-float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(1.0f);
+float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(HostDevice::DefaultResolutionMultiplier());
 int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
 int g_musicVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::MusicVolume(1.0f) * 100.0f));
 int g_soundEffectsVolumePercent =

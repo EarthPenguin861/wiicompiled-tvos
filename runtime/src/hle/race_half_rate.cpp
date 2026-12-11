@@ -9,7 +9,8 @@
 // speed.
 //
 // The setting is read each time a race is set up, so a change in the settings bar applies from the
-// next race. It is on by default on the Apple TV, where the 60 fps mode cannot hold 60 frames.
+// next race. It is on by default on the Apple TV HD, where the 60 fps mode cannot hold 60 frames;
+// an Apple TV 4K races at the console's 60 fps (platform/host_device.h).
 
 #include "race_half_rate.h"
 
@@ -18,6 +19,7 @@
 #include "guest_function_imports.h"
 #include "memory.h"
 #include "platform/apple_target.h"
+#include "platform/host_device.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
@@ -28,7 +30,6 @@
 
 namespace {
 
-constexpr bool kDefaultEnabled = MKW_HOST_TVOS;
 
 std::atomic<bool>& Race30Fps() {
     // MKW_RACE_30FPS=0/1 replaces [video] race_30fps as this launch's starting value; the settings
@@ -37,7 +38,7 @@ std::atomic<bool>& Race30Fps() {
         if (const char* value = std::getenv("MKW_RACE_30FPS"); value != nullptr && value[0] != '\0') {
             return std::strcmp(value, "0") != 0;
         }
-        return RuntimeConfigFile::Race30FpsEnabled(kDefaultEnabled);
+        return RuntimeConfigFile::Race30FpsEnabled(HostDevice::IsSlowAppleTv());
     }()};
     return enabled;
 }

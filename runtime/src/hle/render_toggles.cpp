@@ -1,12 +1,13 @@
 // Optional cuts to the race renderer for slow hosts: the kart and object shadow models, and the
 // drawing of particle effects (they are still simulated, so emitters keep their normal lifetimes).
-// Chosen in the settings bar ([video] shadows / particles); off by default on the Apple TV, where
-// they cost about 1.5 fps. MKW_NO_SHADOWS / MKW_NO_PARTICLES (1 or 0) override the setting.
+// Chosen in the settings bar ([video] shadows / particles). Shadows are off by default on every
+// Apple TV; particles only on the Apple TV HD, where the two cost about 1.5 fps. MKW_NO_SHADOWS / MKW_NO_PARTICLES (1 or 0) override the setting.
 
 #include "abi_bridge.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "platform/apple_target.h"
+#include "platform/host_device.h"
 #include "render_toggles.h"
 #include "runtime_config.h"
 
@@ -32,7 +33,7 @@ std::atomic<bool>& Shadows() {
 
 std::atomic<bool>& Particles() {
     static std::atomic<bool> enabled{
-        Initial("MKW_NO_PARTICLES", RuntimeConfigFile::ParticlesEnabled(kDefaultEnabled))};
+        Initial("MKW_NO_PARTICLES", RuntimeConfigFile::ParticlesEnabled(!HostDevice::IsSlowAppleTv()))};
     return enabled;
 }
 
