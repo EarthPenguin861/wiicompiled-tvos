@@ -430,6 +430,7 @@ bool WheelEnabled() noexcept {
 
 void Apply(PADStatus* statuses) noexcept {
     const Settings& settings = GetSettings();
+    const bool wasDriving = g_state.driving;
     g_state.driving = false;
     if (statuses == nullptr || !settings.enabled || WiimoteMode()) {
         // In Wii Remote mode the remote is on the Bluetooth stack instead (siri_wiimote_tvos.cpp).
@@ -486,6 +487,12 @@ void Apply(PADStatus* statuses) noexcept {
         g_state.grabbed = false;
         ResetSwipe();
         return;
+    }
+
+    if (wasDriving) {
+        // The first read after driving (the race ended, or the bar opened): a swipe from a drift
+        // touch since the last wheel read must not step the menu that follows.
+        ResetSwipe();
     }
 
     const RaceStage stage = CurrentRaceStage();
