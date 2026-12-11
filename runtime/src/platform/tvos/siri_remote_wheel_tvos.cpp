@@ -237,10 +237,11 @@ bool SDLCALL NoteSwipeArrow(void* userdata, SDL_Event* event) {
     if (previous->filter != nullptr && !previous->filter(previous->userdata, event)) {
         return false;
     }
-    if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 &&
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.which == 0 && !event->key.repeat &&
         !g_overlayOwnsInput.load(std::memory_order_relaxed)) {
         if (const int index = SwipeIndex(event->key.scancode); index >= 0) {
-            g_pendingSwipe.store((SDL_GetTicksNS() & ~Uint64{0xFF}) | static_cast<Uint64>(index),
+            // The event's own time: SDL also runs a new filter over events already queued.
+            g_pendingSwipe.store((event->key.timestamp & ~Uint64{0xFF}) | static_cast<Uint64>(index),
                                  std::memory_order_relaxed);
         }
     }
@@ -545,6 +546,8 @@ void Apply(PADStatus* statuses) noexcept {
             }
         }
         g_state.driving = true;
+        // A drift touch that tvOS takes for a swipe must not step the pause or results menu.
+        ResetSwipe();
         ApplyWheel(pad, sample, stage, settings);
         if (menuPressed) {
             pause();
