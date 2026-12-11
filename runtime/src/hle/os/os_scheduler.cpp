@@ -553,7 +553,11 @@ extern "C" void OSUnlockMutex_HLE_801a7fc0(CpuContext* ctx)
                 }
 
                 cpu->gpr[3] = mutexPtr;
-                OSWakeupThread_HLE_801aaaa4(cpu);
+                // Interrupts are off, so the queue cannot fill in between: with no waiter, the
+                // wakeup would only disable and restore interrupts again (most unlocks).
+                if (::Memory::Read32(mutexPtr + kMutexWaitQueueHeadOffset) != 0) {
+                    OSWakeupThread_HLE_801aaaa4(cpu);
+                }
             }
         }
     } catch (const ::Memory::AccessViolation& e) {

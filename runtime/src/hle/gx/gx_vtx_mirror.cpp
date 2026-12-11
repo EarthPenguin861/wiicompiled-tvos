@@ -274,9 +274,15 @@ void FinishPacket() noexcept {
     g_mirror.packetLength = 0;
     if (opcode == GX_LOAD_CP_REG_CMD) {
         bool changed = false;
-        GxCpDecode::ApplyVtxLayoutCpRegWrite(g_mirror.desc, g_mirror.fmt, g_mirror.packet[1],
-                                             GxStream::ReadBE32(g_mirror.packet + 2), changed);
-        MarkLayoutChanged();
+        const uint8_t reg = g_mirror.packet[1];
+        if (GxCpDecode::ApplyVtxLayoutCpRegWrite(g_mirror.desc, g_mirror.fmt, reg,
+                                                 GxStream::ReadBE32(g_mirror.packet + 2), changed) &&
+            changed) {
+            // Only a layout register that really changed forgets sizes: VCD (0x50, 0x60) for every
+            // format, a VAT row (0x70-0x97, low 3 bits = the format) for its own format only.
+            // Array bases, strides and unchanged rewrites keep them.
+            MarkLayoutChanged(reg >= 0x70 ? static_cast<uint8_t>(1u << (reg & 7u)) : 0xFF);
+        }
         return;
     }
     if (opcode == GX_LOAD_XF_REG_CMD) {
@@ -437,7 +443,12 @@ void OnSetVtxDesc(uint32_t attr, uint32_t type) noexcept {
     if (canonical >= 26 || canonical == GX_VA_NULL) {
         return;
     }
-    g_mirror.desc[canonical] = static_cast<GXAttrType>(type);
+    const GXAttrType newType = static_cast<GXAttrType>(type);
+    if (g_mirror.desc[canonical] == newType &&
+        (attr != GX_VA_NBT || g_mirror.desc[GX_VA_NBT] == GX_NONE)) {
+        return;  // unchanged: the cached sizes still hold
+    }
+    g_mirror.desc[canonical] = newType;
     if (attr == GX_VA_NBT) {
         g_mirror.desc[GX_VA_NBT] = GX_NONE;
     }
@@ -461,6 +472,13 @@ void OnSetVtxAttrFmt(uint32_t vtxFmt, uint32_t attr, uint32_t cnt, uint32_t type
     const uint32_t canonical = CanonicalAttr(attr);
     if (vtxFmt < 8 && canonical < 26) {
         auto& fmt = g_mirror.fmt[vtxFmt][canonical];
+        const auto& nbt = g_mirror.fmt[vtxFmt][GX_VA_NBT];
+        if (fmt.cnt == static_cast<GXCompCnt>(cnt) && fmt.type == static_cast<GXCompType>(type) &&
+            fmt.frac == static_cast<u8>(frac) &&
+            (attr != GX_VA_NBT || (nbt.cnt == VtxAttrFmt{}.cnt && nbt.type == VtxAttrFmt{}.type &&
+                                   nbt.frac == VtxAttrFmt{}.frac))) {
+            return;  // unchanged: the cached size still holds
+        }
         fmt.cnt = static_cast<GXCompCnt>(cnt);
         fmt.type = static_cast<GXCompType>(type);
         fmt.frac = static_cast<u8>(frac);

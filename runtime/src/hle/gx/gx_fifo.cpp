@@ -84,6 +84,17 @@ static bool TryGetRawDirectFifoVertexSize(GXVtxFmt fmt, uint32_t& vertexSize) {
     return vertexSize != 0;
 }
 
+// The direct draw at the head of the FIFO buffer still waiting for its bytes (see the draw case in
+// the FIFO parser). Used only by the thread that parses the FIFO, like the rest of g_hleGxState.
+struct PendingRawDraw {
+    bool valid = false;
+    uint8_t cmd = 0;
+    uint16_t vtxCount = 0;
+    uint32_t generation = 0;
+    uint32_t packetBytes = 0;
+};
+static PendingRawDraw s_pendingDraw;
+
 static bool TrySubmitRawDirectFifoDraw(const uint8_t* packet, uint32_t packetBytes, GXPrimitive prim,
                                        GXVtxFmt vtxFmt, uint16_t vtxCount) {
     if (packet == nullptr || packetBytes == 0 || vtxCount == 0) {
@@ -495,13 +506,24 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
                 if (!consumeBytes(3, sink)) break;
                 continue;
             }
-            uint32_t rawVertexSize = 0;
-            const uint32_t packetBytes = TryGetRawDirectFifoVertexSize(vtxFmt, rawVertexSize)
-                ? 3u + static_cast<uint32_t>(vtxCount) * rawVertexSize
-                : 0u;
+            // A draw that fits the buffer waits here until all its bytes arrived, and each FIFO
+            // write (up to 4 bytes) re-enters: remember its size for the same header and layout
+            // instead of walking the 26 attributes again on every write.
+            uint32_t packetBytes = 0;
+            if (s_pendingDraw.valid && s_pendingDraw.cmd == cmd && s_pendingDraw.vtxCount == vtxCount &&
+                s_pendingDraw.generation == g_hleGxState.vtxStateGeneration) {
+                packetBytes = s_pendingDraw.packetBytes;
+            } else {
+                uint32_t rawVertexSize = 0;
+                packetBytes = TryGetRawDirectFifoVertexSize(vtxFmt, rawVertexSize)
+                    ? 3u + static_cast<uint32_t>(vtxCount) * rawVertexSize
+                    : 0u;
+            }
+            s_pendingDraw.valid = false;
             // A packet that cannot fit the buffer is streamed per vertex instead.
             if (packetBytes != 0 && packetBytes <= g_hleGxState.fifoBytes.size()) {
                 if (g_hleGxState.fifoByteCount < packetBytes) {
+                    s_pendingDraw = {true, cmd, vtxCount, g_hleGxState.vtxStateGeneration, packetBytes};
                     break;
                 }
                 if (TrySubmitRawDirectFifoDraw(data, packetBytes, prim, vtxFmt, vtxCount)) {

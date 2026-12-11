@@ -4,10 +4,12 @@
 // (build 59 2P race profile: about 1.3% of the game thread's time between them). Their
 // translations keep every paired register in the CpuContext and save/restore f14, f15 and f31
 // through the guest stack. These natives perform the same instruction sequence (disassembled
-// from RMCP01 main.dol at 0x80199D64 and 0x8019A91C) through the same runtime helpers the
-// translator emits for each instruction (PPC_PsMuls0, PPC_PsMadds0/1, PPC_PsMul, PPC_PsMadd,
-// PPC_PsSum0 and the quantized float load/store helpers), in the same order, with the values in
-// host registers. The file is compiled with the translated code's floating-point policy
+// from RMCP01 main.dol at 0x80199D64 and 0x8019A91C) through the inline bodies of the runtime
+// helpers the translator emits for each instruction (PPC_PsMuls0, PPC_PsMadds0/1, PPC_PsMul,
+// PPC_PsMadd, PPC_PsSum0 and the quantized float load/store helpers), in the same order, with the
+// values in host registers. Each matrix and vector is resolved to host memory once per call (the
+// checked range resolver: one bias lookup instead of one per access); a range that does not
+// resolve (MMIO, a deferred or executable page) takes the per-access fallback, as before. The file is compiled with the translated code's floating-point policy
 // (MKW_PPC_SEMANTIC_RUNTIME_SOURCES), so each operation rounds exactly as it does there.
 //
 // Differences from the translation, all ABI-invisible: the volatile FPRs f0-f13 are not written
@@ -89,8 +91,40 @@ bool UsesFloatGqr0(const CpuContext* ctx) {
     return ctx->gqr[0] == 0;  // psq_l/psq_st with qr0: plain big-endian floats
 }
 
-double LoadPair(uint32_t address) { return PpcLoadPairPsqFloatFastInline(address); }
-double LoadSingle(uint32_t address) { return PpcLoadSinglePsqFloatFastInline(address); }
+// A guest range resolved to host memory once; null when it must take the per-access fallback.
+struct Range {
+    uint8_t* host;
+    uint32_t base;
+};
+
+Range ReadRange(uint32_t base, uint32_t length) {
+    return {MemoryInline::ResolveRangeHost(base, 0, length, true, false), base};
+}
+Range WriteRange(uint32_t base, uint32_t length) {
+    return {MemoryInline::ResolveRangeHost(base, 0, length, false, true), base};
+}
+
+double LoadPair(const Range& r, uint32_t offset) {
+    return PpcLoadPairPsqFloatResolvedInline(r.host, offset, r.base + offset);
+}
+double LoadSingle(const Range& r, uint32_t offset) {
+    return PpcLoadSinglePsqFloatResolvedInline(r.host, offset, r.base + offset);
+}
+void StorePair(const Range& r, uint32_t offset, double value) {
+    PpcStorePairPsqFloatResolvedInline(r.host, offset, r.base + offset, value);
+}
+void StoreSingle(const Range& r, uint32_t offset, double value) {
+    PpcStoreSinglePsqFloatResolvedInline(r.host, offset, r.base + offset, value);
+}
+
+// The helpers' inline bodies: this file has the translated code's floating-point options, so
+// they round exactly as the out-of-line PPC_Ps* functions do.
+inline double PsMuls0(double a, double c) { return PPC_PsMuls0Inline(a, c); }
+inline double PsMadds0(double a, double c, double b) { return PPC_PsMadds0Inline(a, c, b); }
+inline double PsMadds1(double a, double c, double b) { return PPC_PsMadds1Inline(a, c, b); }
+inline double PsMul(double a, double c) { return PPC_PsMulInline(a, c); }
+inline double PsMadd(double a, double c, double b) { return PPC_PsMaddInline(a, c, b); }
+inline double PsSum0(double a, double b, double c) { return PPC_PsSum0Inline(a, b, c); }
 
 uint64_t Bits(double value) {
     uint64_t bits = 0;
@@ -104,53 +138,56 @@ struct ConcatResult {
     std::array<double, 6> pairs;  // stored at ab + 0x00, 0x08, 0x10, 0x18, 0x20, 0x28
 };
 
-ConcatResult ComputeConcat(uint32_t a, uint32_t b) {
+ConcatResult ComputeConcat(uint32_t aAddr, uint32_t bAddr) {
+    const Range a = ReadRange(aAddr, 0x30);
+    const Range b = ReadRange(bAddr, 0x30);
     // Loads, in the original's order (all of them precede the first store).
-    const double f0 = LoadPair(a + 0x00);
-    const double f6 = LoadPair(b + 0x00);
-    const double f7 = LoadPair(b + 0x08);
-    const double f8 = LoadPair(b + 0x10);
-    double f12 = PPC_PsMuls0(f6, f0);
-    const double f2a = LoadPair(a + 0x10);
-    double f13 = PPC_PsMuls0(f7, f0);
-    const double f31 = LoadPair(kConcatUnit01);
-    double f14 = PPC_PsMuls0(f6, f2a);
-    const double f9 = LoadPair(b + 0x18);
-    double f15 = PPC_PsMuls0(f7, f2a);
-    const double f1 = LoadPair(a + 0x08);
-    f12 = PPC_PsMadds1(f8, f0, f12);
-    const double f3 = LoadPair(a + 0x18);
-    f14 = PPC_PsMadds1(f8, f2a, f14);
-    const double f10 = LoadPair(b + 0x20);
-    f13 = PPC_PsMadds1(f9, f0, f13);
-    const double f11 = LoadPair(b + 0x28);
-    f15 = PPC_PsMadds1(f9, f2a, f15);
-    const double f4 = LoadPair(a + 0x20);
-    const double f5 = LoadPair(a + 0x28);
-    f12 = PPC_PsMadds0(f10, f1, f12);
-    f13 = PPC_PsMadds0(f11, f1, f13);
-    f14 = PPC_PsMadds0(f10, f3, f14);
-    f15 = PPC_PsMadds0(f11, f3, f15);
-    double f2 = PPC_PsMuls0(f6, f4);
-    f13 = PPC_PsMadds1(f31, f1, f13);
-    double f0b = PPC_PsMuls0(f7, f4);
-    f15 = PPC_PsMadds1(f31, f3, f15);
-    f2 = PPC_PsMadds1(f8, f4, f2);
-    f0b = PPC_PsMadds1(f9, f4, f0b);
-    f2 = PPC_PsMadds0(f10, f5, f2);
-    f0b = PPC_PsMadds0(f11, f5, f0b);
-    f0b = PPC_PsMadds1(f31, f5, f0b);
+    const double f0 = LoadPair(a, 0x00);
+    const double f6 = LoadPair(b, 0x00);
+    const double f7 = LoadPair(b, 0x08);
+    const double f8 = LoadPair(b, 0x10);
+    double f12 = PsMuls0(f6, f0);
+    const double f2a = LoadPair(a, 0x10);
+    double f13 = PsMuls0(f7, f0);
+    const double f31 = LoadPair(ReadRange(kConcatUnit01, 8), 0);
+    double f14 = PsMuls0(f6, f2a);
+    const double f9 = LoadPair(b, 0x18);
+    double f15 = PsMuls0(f7, f2a);
+    const double f1 = LoadPair(a, 0x08);
+    f12 = PsMadds1(f8, f0, f12);
+    const double f3 = LoadPair(a, 0x18);
+    f14 = PsMadds1(f8, f2a, f14);
+    const double f10 = LoadPair(b, 0x20);
+    f13 = PsMadds1(f9, f0, f13);
+    const double f11 = LoadPair(b, 0x28);
+    f15 = PsMadds1(f9, f2a, f15);
+    const double f4 = LoadPair(a, 0x20);
+    const double f5 = LoadPair(a, 0x28);
+    f12 = PsMadds0(f10, f1, f12);
+    f13 = PsMadds0(f11, f1, f13);
+    f14 = PsMadds0(f10, f3, f14);
+    f15 = PsMadds0(f11, f3, f15);
+    double f2 = PsMuls0(f6, f4);
+    f13 = PsMadds1(f31, f1, f13);
+    double f0b = PsMuls0(f7, f4);
+    f15 = PsMadds1(f31, f3, f15);
+    f2 = PsMadds1(f8, f4, f2);
+    f0b = PsMadds1(f9, f4, f0b);
+    f2 = PsMadds0(f10, f5, f2);
+    f0b = PsMadds0(f11, f5, f0b);
+    f0b = PsMadds1(f31, f5, f0b);
     return ConcatResult{{f12, f13, f14, f15, f2, f0b}};
 }
 
-void StoreConcat(uint32_t ab, const ConcatResult& r) {
+void StoreConcat(uint32_t abAddr, const ConcatResult& r) {
     // Store order of the original: 0x00, 0x10, 0x08, 0x18, 0x20, 0x28.
-    PpcStorePairPsqFloatFastInline(ab + 0x00, r.pairs[0]);
-    PpcStorePairPsqFloatFastInline(ab + 0x10, r.pairs[2]);
-    PpcStorePairPsqFloatFastInline(ab + 0x08, r.pairs[1]);
-    PpcStorePairPsqFloatFastInline(ab + 0x18, r.pairs[3]);
-    PpcStorePairPsqFloatFastInline(ab + 0x20, r.pairs[4]);
-    PpcStorePairPsqFloatFastInline(ab + 0x28, r.pairs[5]);
+    const Range ab = WriteRange(abAddr, 0x30);
+    StorePair(ab, 0x00, r.pairs[0]);
+    StorePair(ab, 0x10, r.pairs[2]);
+    StorePair(ab, 0x08, r.pairs[1]);
+    StorePair(ab, 0x18, r.pairs[3]);
+    StorePair(ab, 0x20, r.pairs[4]);
+    StorePair(ab, 0x28, r.pairs[5]);
 }
 
 // The 8 bytes psq_st (qr0, pair) writes for a value: the same packing PpcStorePairPsqFloatFastInline
@@ -188,33 +225,37 @@ struct MultVecResult {
 
 // Computes and, when `store` is set, stores in the original's order. The last
 // matrix row is loaded after the first store and can observe it through an alias.
-MultVecResult RunMultVec(const CpuContext* ctx, uint32_t m, uint32_t src, uint32_t dst, bool store) {
-    const double f0 = LoadPair(src + 0x00);
-    const double f2 = LoadPair(m + 0x00);
-    const double f1 = LoadSingle(src + 0x08);
-    const double f4 = PPC_PsMul(f2, f0);
-    const double f3 = LoadPair(m + 0x08);
-    const double f5 = PPC_PsMadd(f3, f1, f4);
-    const double f8 = LoadPair(m + 0x10);
+MultVecResult RunMultVec(const CpuContext* ctx, uint32_t mAddr, uint32_t srcAddr, uint32_t dstAddr, bool store) {
+    const Range m = ReadRange(mAddr, 0x30);
+    const Range src = ReadRange(srcAddr, 0x0C);
+    // Resolved even when not storing (unused then): keeps one code path.
+    const Range dst = WriteRange(dstAddr, 0x0C);
+    const double f0 = LoadPair(src, 0x00);
+    const double f2 = LoadPair(m, 0x00);
+    const double f1 = LoadSingle(src, 0x08);
+    const double f4 = PsMul(f2, f0);
+    const double f3 = LoadPair(m, 0x08);
+    const double f5 = PsMadd(f3, f1, f4);
+    const double f8 = LoadPair(m, 0x10);
     // ps_sum0 f6, f5, f6, f5: ps0 = f5.ps0 + f5.ps1; ps1 = the caller's f6.ps1 (never stored).
-    const double f6 = PPC_PsSum0(f5, f5, ctx->fpr[6].d);
-    const double f9 = LoadPair(m + 0x18);
-    const double f10 = PPC_PsMul(f8, f0);
+    const double f6 = PsSum0(f5, f5, ctx->fpr[6].d);
+    const double f9 = LoadPair(m, 0x18);
+    const double f10 = PsMul(f8, f0);
     if (store) {
-        PpcStoreSinglePsqFloatFastInline(dst + 0x00, f6);
+        StoreSingle(dst, 0x00, f6);
     }
-    const double f11 = PPC_PsMadd(f9, f1, f10);
-    const double f2b = LoadPair(m + 0x20);
-    const double f12 = PPC_PsSum0(f11, f11, ctx->fpr[12].d);
-    const double f3b = LoadPair(m + 0x28);
-    const double f4b = PPC_PsMul(f2b, f0);
+    const double f11 = PsMadd(f9, f1, f10);
+    const double f2b = LoadPair(m, 0x20);
+    const double f12 = PsSum0(f11, f11, ctx->fpr[12].d);
+    const double f3b = LoadPair(m, 0x28);
+    const double f4b = PsMul(f2b, f0);
     if (store) {
-        PpcStoreSinglePsqFloatFastInline(dst + 0x04, f12);
+        StoreSingle(dst, 0x04, f12);
     }
-    const double f5b = PPC_PsMadd(f3b, f1, f4b);
-    const double f6b = PPC_PsSum0(f5b, f5b, f6);
+    const double f5b = PsMadd(f3b, f1, f4b);
+    const double f6b = PsSum0(f5b, f5b, f6);
     if (store) {
-        PpcStoreSinglePsqFloatFastInline(dst + 0x08, f6b);
+        StoreSingle(dst, 0x08, f6b);
     }
     return MultVecResult{{f6, f12, f6b}};
 }
