@@ -143,6 +143,26 @@ reporting—remain visible.
 > [Releases](https://github.com/patchzyy/Wiicompiled/releases) page. If someone's sharing an
 > installer through Discord or some random download site, don't touch it!!
 
+### Apple TV
+
+The base game runs on the **Apple TV HD** and every **Apple TV 4K**, played with
+a game controller or the first-generation Siri Remote held like a Wii Wheel. On the Apple TV HD,
+races run at 30 fps with a few effects turned off. Apple TV 4K models get 60 fps races, shadows and a
+sharper picture.
+
+You don't need a Mac (the setup below needs tvOS 17 or later). In short:
+
+1. Fork this repository and extract your own disc image.
+2. Encrypt the game files with the included script and upload them to your fork, with the key stored as
+   a GitHub secret. Your game files never reach GitHub unencrypted.
+3. Run the **tvOS build** workflow. A GitHub-hosted Mac builds the app and publishes it encrypted.
+4. On a Linux computer at home (a Raspberry Pi works), download and decrypt the app, and install it
+   with [atvloadly](https://github.com/bitxeno/atvloadly), which signs it with your Apple ID and
+   renews the signature every week.
+
+The [Apple TV guide](docs/building-tvos.md) walks through every command, including optional
+small updates, a custom home-screen icon, and building on a Mac instead.
+
 ## A note on related projects
 
 WiiCompiled, Wheel Wizard, Retro rewind and other related projects are developed
@@ -180,8 +200,8 @@ translation, generating the manifest and build graph, and compiling, see [`trans
 
 For a step-by-step guide on compiling both WiiCompiled and Retro Rewind from source on macOS (Apple Silicon), see the [macOS Build Guide](docs/building-macos.md).
 
-To build the base game for **Apple TV** (Apple TV HD and later, built on a Mac with Xcode), see the
-[tvOS Build Guide](docs/building-tvos.md). The tvOS port is untested on hardware so far.
+To build the base game for **Apple TV** (Apple TV HD and later), with GitHub Actions or on a Mac with
+Xcode, see the [Apple TV guide](docs/building-tvos.md).
 
 ## FAQ
 

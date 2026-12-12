@@ -1,26 +1,203 @@
-# Building WiiCompiled for Apple TV (tvOS)
+# WiiCompiled on Apple TV (tvOS)
 
-This port builds the **base game** (`WiiCompiled`, Mario Kart Wii) as a native Apple TV app.
-The primary target is the **Apple TV HD** (A8, 2 GiB RAM). The same build also runs on every
-Apple TV 4K, and you can build a faster 4K-only variant with `--cpu` (see below).
+This port runs the **base game** (`WiiCompiled`, Mario Kart Wii) as a native Apple TV app. It runs
+on the **Apple TV HD** (A8, 2 GiB RAM) and on every **Apple TV 4K**.
 
-As on every other platform, there is no Nintendo code or data in this repository. The build runs
-on your Mac against your own disc image and places your extracted game files inside the app. **The
-resulting `.app` contains your copy of the game: never share or upload it.**
+As on every other platform, there is no Nintendo code or data in this repository. The game files
+come from your own disc image. **A finished build contains your copy of the game: never share it or
+upload it unencrypted.**
 
-> [!WARNING]
-> **Status: untested on hardware.** The port was written and statically checked without a Mac or an
-> Apple TV. The tvOS-specific C++ was type-checked with a Clang front end against stand-in headers,
-> the Dawn patch was applied to the pinned Dawn source, and every CMake file was parse-checked.
-> It has **not** yet been compiled with Xcode's tvOS SDK or run on an Apple TV. Expect the first
-> build to surface issues, and report them with the full build log.
->
-> **Performance on the Apple TV HD is unknown and may be below full speed.** Its dual-core 1.5 GHz
-> A8 is far below the desktop minimum in the README, and tvOS forces every guest memory access through
-> the checked path (see [How the port works](#how-the-port-works)). Apple TV 4K models have
-> much more headroom.
+> [!NOTE]
+> **Status.** The port is in daily use on an Apple TV HD and has been installed on a first-generation
+> Apple TV 4K. On the HD (with its defaults: 30 fps races, the Wii's 640x528 picture, no shadows) a
+> one-player race runs at about 29 of 30 fps and a two-player race at about 26. Apple TV 4K models get
+> 60 fps races, shadows and a sharper picture by default (see [Apple TV 4K defaults](#apple-tv-4k-defaults));
+> their speed has not been measured yet.
 
-## What you need
+There are two ways to build:
+
+- **[Full setup without a Mac](#full-setup-step-by-step-no-mac)** (recommended): GitHub builds the
+  app, and a small Linux computer at home (a Raspberry Pi works) installs it on the Apple TV and keeps
+  it signed. This is how the port is developed and tested.
+- **[Building on a Mac](#building-on-a-mac)** with Xcode, if you have one.
+
+## Full setup, step by step (no Mac)
+
+Plan for about an hour of your own time, plus about 45 minutes of waiting for the first build and
+up to half an hour for the first install.
+
+### What you need
+
+| | |
+| --- | --- |
+| **Your own disc image** | A clean PAL `RMCP01`, NTSC-U `RMCE01` or NTSC-J `RMCJ01` image you dumped yourself. |
+| **A GitHub account** | And the [GitHub CLI](https://cli.github.com/) (`gh`), logged in with `gh auth login`. |
+| **A Linux computer that stays on** | On the same network as the Apple TV: a Raspberry Pi 4 or 5 with Raspberry Pi OS, or any Debian/Ubuntu machine. It needs Docker, `git`, `python3`, `openssl` and about 10 GB of free space. It installs the app and renews its signature every week. |
+| **An Apple ID for sideloading** | A free one works. Use a separate account, not your main one. |
+| **An Apple TV** | Apple TV HD or any Apple TV 4K, on **tvOS 17 or later** (the network pairing below needs it). |
+| **Something to play with** | A game controller (MFi, Xbox Wireless, DualShock 4 or DualSense, paired in the Apple TV's Bluetooth settings), or the **first-generation Siri Remote** (the black one with a glass touch surface), which works like a Wii Wheel. See [Controls](#controls). |
+
+### 1. Make your own copy of this repository
+
+Fork it on GitHub (or create a new repository and push this one to it). On a fork, open the
+**Actions** tab once and enable workflows. Then clone it on the Linux computer:
+
+```bash
+gh repo clone <you>/<your repository> wiicompiled-tvos-src
+cd wiicompiled-tvos-src
+```
+
+A public repository is fine and has unlimited build minutes: your game files only ever reach GitHub
+encrypted (step 3). A private repository on the free plan only gets about 200 macOS build minutes a
+month, which is not enough for a build.
+
+### 2. Extract your disc
+
+Download [nodtool](https://github.com/encounter/nod/releases) for your computer (for a Raspberry Pi,
+the Linux ARM64 build) and extract the disc:
+
+```bash
+./nodtool extract /path/to/RMCP01.iso ~/mkw-extract
+mkdir -p ~/wiicompiled-tvos
+cp -R ~/mkw-extract/*/ ~/wiicompiled-tvos/DATA     # a folder holding files/ and sys/
+ls ~/wiicompiled-tvos/DATA                          # should list: files  sys
+```
+
+### 3. Encrypt the game files and give GitHub the key
+
+This packs `DATA` into AES-256 encrypted parts and creates a random key the first time:
+
+```bash
+bash Launcher/tvos/encrypt-game-data.sh ~/wiicompiled-tvos/DATA ~/wiicompiled-tvos/upload ~/wiicompiled-tvos/key.txt
+gh release create game-data ~/wiicompiled-tvos/upload/mkw-data.tar.enc.part-* \
+  --title "Encrypted game data" --notes "AES-256; key is the MKW_DATA_KEY secret"
+gh secret set MKW_DATA_KEY --body "$(tr -d '\r\n' < ~/wiicompiled-tvos/key.txt)"
+rm -rf ~/wiicompiled-tvos/upload
+```
+
+**Keep `key.txt` private and back it up.** Every build is encrypted with it, and anyone who has it
+can decrypt everything you publish. Never commit it.
+
+### 4. Build the app on GitHub
+
+```bash
+gh workflow run tvos.yml
+gh run watch
+```
+
+The first build takes about 45 minutes. It publishes the app, encrypted with your key, as a release
+named `tvos-<run number>`. The defaults build an app that runs on every Apple TV with the game files
+inside it (about 2.7 GB). The [workflow options](#github-workflow-options) list the alternatives, for
+example `-f cpu=apple-a10` for an app that only runs on an Apple TV 4K but uses its chip better.
+
+### 5. Download and decrypt the app
+
+```bash
+bash Launcher/tvos/fetch-ipa.sh ~/wiicompiled-tvos/key.txt ~/wiicompiled-tvos
+```
+
+This writes `~/wiicompiled-tvos/WiiCompiled.ipa` (the newest `tvos-*` release; add a tag such as
+`tvos-12` to pick another).
+
+If the build finished but its **Publish** step failed with "Resource not accessible by integration"
+(GitHub refuses this when the commit you built changes a workflow file), the encrypted app is still
+kept with the run for 5 days. Download and decrypt it by hand:
+
+```bash
+gh run download <run id> -D ~/wiicompiled-tvos/run
+find ~/wiicompiled-tvos/run -name 'WiiCompiled.ipa.enc.part-*' | sort | xargs cat \
+  | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass file:"$HOME/wiicompiled-tvos/key.txt" \
+  > ~/wiicompiled-tvos/WiiCompiled.ipa
+rm -rf ~/wiicompiled-tvos/run
+```
+
+### 6. Install atvloadly and pair the Apple TV
+
+[atvloadly](https://github.com/bitxeno/atvloadly) signs the app with your Apple ID, installs it over
+the network and renews the signature before it expires. On the Linux computer:
+
+```bash
+sudo apt-get -y install avahi-daemon
+sudo systemctl restart avahi-daemon
+sudo docker run --security-opt seccomp:unconfined -d --name=atvloadly --restart=always -p 5533:80 \
+  -v /etc/atvloadly:/data -v /var/run/dbus:/var/run/dbus -v /var/run/avahi-daemon:/var/run/avahi-daemon \
+  bitxeno/atvloadly:latest
+```
+
+1. On the Apple TV, open **Settings > Remotes and Devices > Remote App and Devices** and leave that
+   screen open.
+2. On a computer or phone, open `http://<Linux computer's address>:5533`. Click your Apple TV and
+   enter the code it shows.
+3. Add your sideloading Apple ID in atvloadly. Apple sends a verification code to that account's
+   trusted devices; enter it promptly.
+
+atvloadly has no password, so keep it on your home network only. If the Apple TV does not show up,
+restart the Apple TV and try again, or see atvloadly's FAQ.
+
+### 7. Install WiiCompiled
+
+In atvloadly, open your Apple TV's install page, choose `~/wiicompiled-tvos/WiiCompiled.ipa` and
+click **Install**. Sending 2.7 GB over Wi-Fi takes 10 to 30 minutes.
+
+- **Close WiiCompiled before every install** (double-click the TV button and swipe it away): an
+  install can wait for a long time while the game is open.
+- A free Apple ID signs apps for 7 days. atvloadly renews them on its own, as long as the Linux
+  computer and the Apple TV are on. A free Apple ID can keep at most 3 sideloaded apps active.
+- After a tvOS update you may need to pair again (step 6).
+
+### 8. First start
+
+Open **WiiCompiled** from the Home screen.
+
+- The first start shows "Compiling shaders" for a while. Later starts are faster.
+- The first start after an install sometimes closes by itself. Just open it again.
+- Its options appear in the Apple TV's **Settings > Apps > WiiCompiled** after this first start. See
+  [Controls](#controls) for everything else, including the hidden in-game settings bar.
+- To update later, repeat steps 4, 5 and 7. Your saves and settings stay.
+
+### Optional: small updates (copy the game files once)
+
+Every normal build carries the whole game, so each update sends 2.7 GB to the Apple TV. Instead, the
+game files can be copied once into the app's data folder, where updates leave them alone. Builds
+then shrink to about 35 MB and install in a few minutes.
+
+1. Install [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) on the Linux computer and
+   pair it with the Apple TV (separately from atvloadly). Leave the Apple TV on **Settings > Remotes
+   and Devices > Remote App and Devices** while you run `remote pair`, and enter the code it shows:
+   ```bash
+   python3 -m venv ~/pmd3 && ~/pmd3/bin/pip install pymobiledevice3
+   ~/pmd3/bin/pymobiledevice3 remote pair
+   ```
+2. Start the tunnel it uses to reach the Apple TV, and leave it running (a `systemd` service is
+   handy):
+   ```bash
+   sudo ~/pmd3/bin/pymobiledevice3 remote tunneld
+   ```
+3. In a second terminal, find the app's bundle identifier. atvloadly adds your team ID to it, for
+   example `local.wiicompiled.tvos.ABCDE12345`:
+   ```bash
+   ~/pmd3/bin/pymobiledevice3 apps list --tunnel "" | grep -i wiicompiled
+   ```
+4. Close WiiCompiled on the Apple TV, then copy your `DATA` folder into the app (2.6 GB, a while):
+   ```bash
+   ~/pmd3/bin/pymobiledevice3 apps push --tunnel "" <bundle id> ~/wiicompiled-tvos/DATA /Library/Caches/WiiCompiled
+   ```
+   This creates `Library/Caches/WiiCompiled/DATA` in the app's container.
+5. From now on build with the game files left out:
+   ```bash
+   gh workflow run tvos.yml -f game_data=separate
+   ```
+   When an app has no `DATA` folder of its own, it reads `Library/Caches/WiiCompiled/DATA` instead.
+
+tvOS may delete an app's `Library/Caches` when the Apple TV runs very low on storage. If the game
+then reports a disc read error, copy `DATA` again (step 4) or install a normal build.
+
+The same tunnel lets you back up the game's data folder (saves, settings and logs) with
+`pymobiledevice3 apps pull`; see [Where the app keeps its data](#where-the-app-keeps-its-data).
+
+## Building on a Mac
+
+### What you need
 
 | Requirement | Notes |
 | --- | --- |
@@ -31,33 +208,23 @@ resulting `.app` contains your copy of the game: never share or upload it.**
 | A clean **PAL `RMCP01`, NTSC-U `RMCE01` or NTSC-J `RMCJ01`** disc image you dumped yourself | Same hash-pinned releases as every other platform. |
 | An Apple TV on **tvOS 15 or later**, paired with Xcode | Apple TV: Settings > Remotes and Devices > Remote App and Devices. Mac: Xcode > Window > Devices and Simulators > select the Apple TV > Pair. |
 | An Apple ID in Xcode | A free Personal Team works, but its provisioning profiles expire after 7 days (re-sign and reinstall). A paid account lasts a year. |
-| A **game controller** | MFi, Xbox Wireless or PlayStation (DualShock 4 / DualSense) controller, paired in the Apple TV's Bluetooth settings. The Siri Remote alone cannot play the game. |
 
 About 20 GB of free disk space is needed during the build. The finished app is about as large as your
 extracted `Assets/DATA` folder plus the game executable; the build warns if it exceeds tvOS's 4 GB
 app size limit.
 
-## 1. Get the port onto the Mac
+### 1. Get the source onto the Mac
 
-The port is not part of the upstream repository. It lives in this working tree, and it is also
-exported as two patches in `tvos-port-patches/`. Use either route:
-
-**A. Copy this whole folder to the Mac.** Include the hidden `.git` folder and `aurora-main/`
-(a git submodule that carries part of the port). Copy the files byte for byte: the shell scripts
-need their LF line endings and break with Windows (CRLF) line endings.
-
-**B. Apply the patches to a fresh clone** of the exact upstream revision they were made against:
+Clone this repository with its `aurora-main` submodule, then apply the port's graphics-library patch
+to the submodule:
 
 ```bash
-git clone https://github.com/patchzyy/Wiicompiled.git
-cd Wiicompiled
-git checkout 0d5c402d0366640a294bf9c699068299591f7eff
-git submodule update --init   # aurora-main at 33067e34a17ca680eb961d9e0f3d48ddb22a7d7f
-git apply /path/to/tvos-port-patches/wiicompiled-tvos.patch
-git -C aurora-main apply /path/to/tvos-port-patches/aurora-tvos.patch
+git clone --recurse-submodules <this repository's URL> wiicompiled-tvos-src
+cd wiicompiled-tvos-src
+git -C aurora-main apply ../tvos-port-patches/aurora-tvos.patch
 ```
 
-## 2. Create a provisioning profile (device builds only)
+### 2. Create a provisioning profile (device builds only)
 
 The app is signed with a development profile that covers its bundle identifier and your Apple TV.
 The simplest way to get one is to let Xcode create it once:
@@ -71,7 +238,7 @@ The simplest way to get one is to let Xcode create it once:
 The build script finds that profile automatically. It also picks the certificate in your keychain
 that the profile names, so you normally pass only `--bundle-id`.
 
-## 3. Build, sign and install
+### 3. Build, sign and install
 
 Find your Apple TV's identifier:
 
@@ -99,6 +266,8 @@ Useful options (`--help` lists all of them):
 | Option | Effect |
 | --- | --- |
 | `--cpu apple-a10` / `apple-a12` / `apple-a15` | Tune for Apple TV 4K (1st / 2nd / 3rd generation). The result **does not run on an Apple TV HD**. The default, `apple-a8`, runs on every Apple TV. |
+| `--no-bundle-data` | Leave the game files out of the app (see [small updates](#optional-small-updates-copy-the-game-files-once)). |
+| `--app-art DIR` | Add a home-screen icon and Top Shelf picture (see [below](#home-screen-icon-and-top-shelf)). |
 | `--simulator` | Build for the Apple TV Simulator on an Apple Silicon Mac. It is ad-hoc signed, and `--install --launch` targets the booted simulator. The simulator renders on the Mac's GPU, so it is no stand-in for A8 performance or GPU limits. |
 | `--provisioning-profile PATH`, `--sign-identity ID` | Choose the profile or certificate yourself. |
 | `--no-sign` | Leave the app unsigned, for example to sign it with your own tooling. |
@@ -108,80 +277,58 @@ Useful options (`--help` lists all of them):
 `build-tvos/Products/WiiCompiled.app` from Xcode's Devices and Simulators window (the **+** under
 Installed Apps).
 
-## Building on GitHub instead (no Mac)
+## GitHub workflow options
 
-`.github/workflows/tvos.yml` runs the same build on a GitHub-hosted Mac and produces a
-`WiiCompiled.ipa` for a sideloading tool such as [atvloadly](https://github.com/bitxeno/atvloadly),
-which signs it with your Apple ID and installs it, so no Mac is needed at any point.
+`.github/workflows/tvos.yml` runs on a GitHub-hosted Mac (Actions > **tvOS build** > Run workflow, or
+`gh workflow run tvos.yml -f <option>=<value>`):
 
-Your game data never enters the repository and never sits unencrypted on GitHub:
-
-1. **Encrypt your extracted disc** (a `DATA` folder with `files/` and `sys/`) on your own computer.
-   This creates a random key file the first time; keep it, since you need it to decrypt builds:
-   ```bash
-   bash Launcher/tvos/encrypt-game-data.sh /path/to/DATA ~/wiicompiled-tvos/upload ~/wiicompiled-tvos/key.txt
-   ```
-2. **Upload the encrypted parts** to a release tagged `game-data`, and store the key as the
-   `MKW_DATA_KEY` repository secret:
-   ```bash
-   gh release create game-data ~/wiicompiled-tvos/upload/mkw-data.tar.enc.part-* --title "Encrypted game data" --notes "AES-256; key is the MKW_DATA_KEY secret"
-   gh secret set MKW_DATA_KEY --body "$(tr -d '\r\n' < ~/wiicompiled-tvos/key.txt)"
-   ```
-3. **Run the workflow:** Actions > **tvOS build** > Run workflow (or `gh workflow run tvos.yml`).
-   It decrypts the data on the build machine, builds an ad-hoc signed app, and publishes the `.ipa`,
-   encrypted with the same key, as a release named `tvos-<run number>`.
-4. **Download and decrypt the build:**
-   ```bash
-   bash Launcher/tvos/fetch-ipa.sh ~/wiicompiled-tvos/key.txt ~/wiicompiled-tvos
-   ```
-   Then install `~/wiicompiled-tvos/WiiCompiled.ipa` with atvloadly.
-
-**Small updates (game data copied once).** The app is about 2.7 GB, but only about 130 MB of that is
-the program; the rest is the game's `DATA` folder. Copying 2.7 GB to an Apple TV for every update is
-slow and needs twice that much free space, so the game files can instead be copied once into the
-app's data folder, where updates leave them alone:
-
-1. Install a normal (`bundled`) build once.
-2. Copy your extracted `DATA` folder into the app container as `Library/Caches/WiiCompiled/DATA`,
-   for example with pymobiledevice3's `apps push` or any tool that can write to an app container.
-3. From then on, run the workflow with **game data: separate** (`gh workflow run tvos.yml -f game_data=separate`,
-   or `--no-bundle-data` for `build-tvos.command`). The resulting app has no `DATA` folder; when its
-   bundle has none, the app reads `Library/Caches/WiiCompiled/DATA` instead (`paths.dvd_root` in
-   `Config.toml` still overrides both). Updates are then about 50 MB and keep your saves, settings
-   and the compiled-shader cache.
-
-tvOS may purge `Library/Caches` when the Apple TV runs very low on storage. If that happens, copy
-`DATA` again (or install a `bundled` build).
+| Option | Values |
+| --- | --- |
+| `cpu` | `apple-a8` (default, every Apple TV), `apple-a10` (Apple TV 4K 1st generation and later), `apple-a12`, `apple-a15`. |
+| `game_data` | `bundled` (default, the game files inside the app) or `separate` (see [small updates](#optional-small-updates-copy-the-game-files-once)). |
+| `pgo` | `off` (default), `generate` or `use`, for [profile-guided optimization](#how-the-port-works). `use` needs `.profraw` files on a `pgo-data` release; `pgo_profiles` picks which. |
+| `translated_slp`, `thin_lto` | Experimental compiler options (see [How the port works](#how-the-port-works)). |
 
 Things to know:
-- On a **private** repository the GitHub Free plan includes roughly 200 macOS build minutes a month
-  (macOS minutes count ten times). A full build may not fit; public repositories have no minute
-  limit, and the encryption above is what keeps the game private there.
-- GitHub's Macs are small (3 cores, 7 GB of RAM) and a job may run at most 6 hours, so the first
-  build is slow and may need tuning.
-- atvloadly's limits: a free Apple ID keeps at most 3 sideloaded apps active and needs 2FA for each
-  login; you must re-pair after tvOS updates; it documents no maximum app size, and this app is about
-  3 GB. Its Docker host needs `avahi-daemon`, and it has no login of its own, so keep it on a trusted
-  network.
+- GitHub's Macs are small (3 cores, 7 GB of RAM) and a job may run at most 6 hours.
+- Only one tvOS build runs at a time; a second one waits.
+- Your game data is decrypted only on the build machine, and the app is encrypted again before it
+  is published. Releases and run artifacts hold nothing readable without your key.
 
-### Apple TV 4K defaults
+## Apple TV 4K defaults
 
 The app checks which Apple TV it runs on (`runtime/include/platform/host_device.h`). The Apple TV
 HD gets the cuts it needs: 30 fps races, no shadows or particle effects, the Wii's 640x528 picture and 4x
 texture filtering. Every Apple TV 4K races at the console's 60 fps with shadows, particle effects, a 1.5x
 picture (960x792) and full texture filtering. These are only defaults: a
-value chosen in the settings bar is saved and wins. The startup log names the choice
+value chosen in Settings > Apps > WiiCompiled or in the settings bar is saved and wins. The startup log names the choice
 (`deviceTier=appletv-4k`), and `MKW_DEVICE_TIER=hd` or `=4k` forces it. For the best code on a 4K
 only, build with `cpu=apple-a10` (first generation and later).
 
-### Home-screen icon and Top Shelf
+## Home-screen icon and Top Shelf
 
-The repository has no Apple TV artwork. To give the app an icon, put your own pictures in a folder
-with the file names listed in `Launcher/tvos/app-art-catalog.py` (a layered 400x240 icon at 1x and 2x,
-back / optional middle / front, and the Top Shelf banners) and pass `--app-art DIR` to
-`build-tvos.command`. On GitHub, upload them encrypted to the `game-data` release as
-`tvos-art.tar.enc` (a tar of those files, encrypted like the game data); the workflow uses it when
-present.
+The repository has no Apple TV artwork, so a build without your own pictures has a blank icon. Put
+PNG files with these exact names in one folder:
+
+| Files | Size | What it is |
+| --- | --- | --- |
+| `icon-1x-back.png`, `icon-1x-front.png` (and optionally `icon-1x-middle.png`) | 400x240 | The home-screen icon. tvOS stacks the layers and moves them apart when the icon is highlighted, so put the background in `back` and what should stand out in `front`. Front and middle layers need transparency. |
+| `icon-2x-back.png`, `icon-2x-front.png` (and optionally `icon-2x-middle.png`) | 800x480 | The same layers at twice the size. |
+| `topshelf-1x.png`, `topshelf-2x.png` | 1920x720, 3840x1440 | The banner above the top row when the app is highlighted there. |
+| `topshelf-wide-1x.png`, `topshelf-wide-2x.png` | 2320x720, 4640x1440 | The same banner for wide Top Shelf layouts. |
+
+On a Mac, pass that folder with `--app-art DIR` to `build-tvos.command`. For the GitHub build, encrypt
+it with your key and add it to the `game-data` release; every later build picks it up:
+
+```bash
+tar -C /path/to/art-folder -cf - . \
+  | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -salt -pass file:"$HOME/wiicompiled-tvos/key.txt" \
+  > ~/wiicompiled-tvos/tvos-art.tar.enc
+gh release upload game-data ~/wiicompiled-tvos/tvos-art.tar.enc --clobber
+```
+
+The home screen can take a few minutes after an install to show a new Top Shelf picture. Use only
+pictures you are allowed to use; they end up inside the app, never in the repository.
 
 ## Controls
 
@@ -254,13 +401,15 @@ lives in the app container's `Library/Caches/WiiCompiled`:
 | Path | Contents |
 | --- | --- |
 | `NAND/` | The emulated Wii NAND, including **your save data** |
-| `Config.toml` | Settings (written by the settings bar; there is no way to edit it by hand on the device) |
+| `Config.toml` | Settings (written by the settings bar, and at start-up from **Settings > Apps > WiiCompiled**) |
 | `Cache/` | Renderer pipeline cache |
 | `Logs/` | Run logs and crash reports |
 
 The data survives app updates. tvOS may **purge** it when the Apple TV runs very low on storage, and
-deleting the app removes it. If Xcode's Devices and Simulators window offers **Download Container**
-for the app, use it to back up your saves and to collect logs for bug reports.
+deleting the app removes it. To back up your saves or collect logs for a bug report, copy the folder
+off the Apple TV with `pymobiledevice3 apps pull --tunnel "" <bundle id> /Library/Caches/WiiCompiled <local folder>`
+(set up as in [small updates](#optional-small-updates-copy-the-game-files-once)), or with **Download
+Container** in Xcode's Devices and Simulators window.
 
 The game files themselves are read from `WiiCompiled.app/DATA`. Setting `paths.dvd_root` in
 `Config.toml` still overrides that location.
@@ -304,7 +453,8 @@ keeps the last 50 earlier versions in `saves/history/`.
   bundle is read-only) and the port has not been designed or tested for it.
 - **Wii Remotes**, **Discord presence**, **Steam Input** and **MetalFX upscaling** (no Apple TV GPU
   older than Apple7 supports MetalFX).
-- **Building on Windows or Linux.** Apple's tvOS SDK and code signing only exist on macOS.
+- **Building locally on Windows or Linux.** Apple's tvOS SDK only exists on macOS; use the
+  [GitHub workflow](#full-setup-step-by-step-no-mac) instead.
 
 ## How the port works
 
@@ -451,8 +601,15 @@ pymobiledevice3 developer dvt launch "<bundle id> --race-cpu" \
   `sudo xcode-select -s /Applications/Xcode.app`.
 - **"no unexpired tvOS provisioning profile covers …"**: redo step 2 with the same bundle identifier,
   or pass `--provisioning-profile`.
-- **The app starts and closes immediately**: download the app container (see above) and read the newest
-  file in `Library/Caches/WiiCompiled/Logs`, or watch the device console in Console.app while
-  launching.
+- **The app starts and closes immediately**: copy the app's data folder off the Apple TV (see
+  [Where the app keeps its data](#where-the-app-keeps-its-data)) and read the newest `console.log`
+  under `Logs/`. The first start after an install sometimes closes once on its own; open it again.
+- **atvloadly cannot find the Apple TV, or installs fail after a tvOS update**: pair again (Settings >
+  Remotes and Devices > Remote App and Devices), restart the Apple TV, and check that `avahi-daemon`
+  runs on the Linux computer.
+- **An install never finishes**: close WiiCompiled on the Apple TV (double-click the TV button and
+  swipe it away) and wake the Apple TV.
+- **Disc read error at start-up** with a `separate` build: tvOS deleted the copied game files; copy
+  `DATA` again ([small updates](#optional-small-updates-copy-the-game-files-once), step 4).
 - **A configure error mentioning `apply-dawn-tvos-gpu-family.cmake`**: the pinned Dawn revision
   changed. Update the anchors in that patch to the new source.
