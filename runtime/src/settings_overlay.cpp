@@ -73,10 +73,13 @@ void SetMixWorkerEnabled(bool enabled);
 // Start) - or the Siri Remote's Play/Pause button. Its menus are driven by ImGui
 // keyboard/gamepad navigation while it owns input.
 #if MKW_HOST_TVOS
-#define MKW_SETTINGS_TOGGLE_HINT "View / Share / Create (or Play/Pause on the Siri Remote)"
+// The options are in the Settings app; the bar itself opens with a hidden gesture (HandleEvents).
+#define MKW_SETTINGS_OPEN_HINT "Options: Apple TV Settings > Apps > WiiCompiled"
+#define MKW_SETTINGS_CLOSE_HINT "Press Play/Pause or Menu to return to the game."
 #define MKW_SETTINGS_TOGGLE_SHORT "View"
 #else
-#define MKW_SETTINGS_TOGGLE_HINT "F10"
+#define MKW_SETTINGS_OPEN_HINT "Press F10 to open settings"
+#define MKW_SETTINGS_CLOSE_HINT "Press F10 to return to the game."
 #define MKW_SETTINGS_TOGGLE_SHORT "F10"
 #endif
 
@@ -114,6 +117,12 @@ bool g_restartPromptOpen = false;
 bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
 int g_controllerPort = 0;
 float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(HostDevice::DefaultResolutionMultiplier());
+#if MKW_HOST_TVOS
+// Opening the bar: the touch surface held down (Return) and two Play/Pause presses this close.
+constexpr uint64_t kBarOpenDoubleTapNs = 600'000'000;
+bool g_remoteClickHeld = false;
+uint64_t g_lastBarPauseTapNs = 0;
+#endif
 int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
 int g_musicVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::MusicVolume(1.0f) * 100.0f));
 int g_soundEffectsVolumePercent =
@@ -1532,7 +1541,7 @@ void DrawStartupScreen() {
             ImGui::TextUnformatted(line);
             nextY = ImGui::GetCursorPosY() + 4.0f;
         }
-        constexpr const char* kHint = "Press " MKW_SETTINGS_TOGGLE_HINT " to open settings";
+        constexpr const char* kHint = MKW_SETTINGS_OPEN_HINT;
         ImGui::SetWindowFontScale(0.8f);
         const ImVec2 hintSize = ImGui::CalcTextSize(kHint);
         ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - hintSize.x) * 0.5f), nextY));
@@ -1636,7 +1645,7 @@ void DrawTopBar() {
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoFocusOnAppearing)) {
         for (const char* line : {"Settings open - game controls disabled.",
-                                 "Press " MKW_SETTINGS_TOGGLE_HINT " to return to the game."}) {
+                                 MKW_SETTINGS_CLOSE_HINT}) {
             ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(line).x) * 0.5f);
             ImGui::TextUnformatted(line);
         }
@@ -1875,14 +1884,38 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         }
         bool settingsToggle = IsToggleKey(ev->sdl, SDL_SCANCODE_F10);
 #if MKW_HOST_TVOS
-        // Siri Remote Play/Pause arrives as the Pause key; the controller's
-        // Select-position button (View/Share/Create) is SDL's BACK, unbound by
-        // default in the GameCube mapping.
+        // The options live in the Settings app (settings_app_tvos.cpp), so the bar is tucked
+        // away: on the Siri Remote it opens only while the touch surface is held down (the click
+        // arrives as Return) and Play/Pause (the Pause key) is pressed twice within
+        // kBarOpenDoubleTapNs. Once open, one Play/Pause or Menu closes it.
         // While the remote drives a race its Play/Pause uses an item instead.
-        settingsToggle = settingsToggle ||
-                         (IsToggleKey(ev->sdl, SDL_SCANCODE_PAUSE) && !SiriRemote::Driving()) ||
-                         (!controller_mapping_wizard::IsActive() &&
-                          IsGamepadButtonPress(ev->sdl, SDL_GAMEPAD_BUTTON_BACK));
+        if (ev->sdl.type == SDL_EVENT_KEY_DOWN && ev->sdl.key.scancode == SDL_SCANCODE_RETURN) {
+            g_remoteClickHeld = true;
+        } else if (ev->sdl.type == SDL_EVENT_KEY_UP && ev->sdl.key.scancode == SDL_SCANCODE_RETURN) {
+            g_remoteClickHeld = false;
+            g_lastBarPauseTapNs = 0;
+        }
+        if (IsToggleKey(ev->sdl, SDL_SCANCODE_PAUSE) && !SiriRemote::Driving()) {
+            if (g_topBarVisible) {
+                settingsToggle = true;
+            } else if (g_remoteClickHeld) {
+                const uint64_t now = ev->sdl.key.timestamp;
+                if (g_lastBarPauseTapNs != 0 && now - g_lastBarPauseTapNs <= kBarOpenDoubleTapNs) {
+                    settingsToggle = true;
+                    g_lastBarPauseTapNs = 0;
+                } else {
+                    g_lastBarPauseTapNs = now;
+                }
+            } else {
+                g_lastBarPauseTapNs = 0;
+            }
+        }
+        // A game controller's View/Share/Create button (SDL's BACK, unbound by default in the
+        // GameCube mapping) still opens and closes it: it is not pressed by accident, and without
+        // it a player with only a controller could not reach the mapping and rumble options.
+        if (!controller_mapping_wizard::IsActive() && IsGamepadButtonPress(ev->sdl, SDL_GAMEPAD_BUTTON_BACK)) {
+            settingsToggle = true;
+        }
 #endif
         if (!g_rebind.active && settingsToggle) {
             SetTopBarVisible(!g_topBarVisible);

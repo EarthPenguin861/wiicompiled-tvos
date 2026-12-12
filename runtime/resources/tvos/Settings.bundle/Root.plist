@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>FooterText</key>
+			<string>Changes apply the next time WiiCompiled starts. If it is open in the background, close it first.</string>
+			<key>Title</key>
+			<string>Graphics</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<string>1</string>
+			<key>Key</key>
+			<string>resolution</string>
+			<key>Title</key>
+			<string>Resolution</string>
+			<key>Titles</key>
+			<array>
+				<string>Auto (window size)</string>
+				<string>1x (Wii)</string>
+				<string>1.5x</string>
+				<string>2x</string>
+				<string>3x</string>
+				<string>4x</string>
+				<string>6x</string>
+				<string>8x</string>
+			</array>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Values</key>
+			<array>
+				<string>0</string>
+				<string>1</string>
+				<string>1.5</string>
+				<string>2</string>
+				<string>3</string>
+				<string>4</string>
+				<string>6</string>
+				<string>8</string>
+			</array>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<string>1</string>
+			<key>FalseValue</key>
+			<string>0</string>
+			<key>Key</key>
+			<string>race_30fps</string>
+			<key>Title</key>
+			<string>30 fps races</string>
+			<key>TrueValue</key>
+			<string>1</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<string>0</string>
+			<key>FalseValue</key>
+			<string>0</string>
+			<key>Key</key>
+			<string>shadows</string>
+			<key>Title</key>
+			<string>Shadows</string>
+			<key>TrueValue</key>
+			<string>1</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<string>0</string>
+			<key>FalseValue</key>
+			<string>0</string>
+			<key>Key</key>
+			<string>particles</string>
+			<key>Title</key>
+			<string>Particle effects</string>
+			<key>TrueValue</key>
+			<string>1</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>In-game settings bar: hold the touch surface down and press Play/Pause twice.</string>
+			<key>Title</key>
+			<string>Siri Remote</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<string>6</string>
+			<key>Key</key>
+			<string>steering</string>
+			<key>Title</key>
+			<string>Steering sensitivity</string>
+			<key>Titles</key>
+			<array>
+				<string>1 (calmest)</string>
+				<string>2</string>
+				<string>3</string>
+				<string>4</string>
+				<string>5</string>
+				<string>6 (default)</string>
+				<string>7</string>
+				<string>8</string>
+				<string>9</string>
+				<string>10 (sharpest)</string>
+			</array>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Values</key>
+			<array>
+				<string>1</string>
+				<string>2</string>
+				<string>3</string>
+				<string>4</string>
+				<string>5</string>
+				<string>6</string>
+				<string>7</string>
+				<string>8</string>
+				<string>9</string>
+				<string>10</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

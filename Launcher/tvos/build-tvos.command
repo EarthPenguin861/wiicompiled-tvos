@@ -294,6 +294,9 @@ else
     note 'The app reads the game files from Library/Caches/WiiCompiled/DATA in its container; copy them there once (docs/building-tvos.md)'
 fi
 rm -rf "$app/_CodeSignature" "$app/embedded.mobileprovision"
+# WiiCompiled's page in the Settings app (Settings > Apps > WiiCompiled; settings_app_tvos.cpp).
+rm -rf "$app/Settings.bundle"
+cp -R "$workspace/runtime/resources/tvos/Settings.bundle" "$app/Settings.bundle"
 if [[ -n "$app_art" ]]; then
     step art 'Compiling the app icon and Top Shelf pictures into WiiCompiled.app'
     art_work=$(mktemp -d "${TMPDIR:-/tmp}/wiicompiled-tvos-art.XXXXXX")

@@ -187,10 +187,15 @@ present.
 
 - **Playing:** a controller is mapped to the GameCube controller, exactly as on desktop builds.
   Mapping, rumble and the other options live in the settings bar.
-- **Settings bar** (the desktop's F10): press the controller's **View / Share / Create** button
-  (the "Select" position; on MFi pads it is called Options) or **Play/Pause** on the Siri Remote.
-  Move with the D-pad or the remote's arrows, confirm with **A** or **Select**, go back with **B**
-  or **Menu**. The game's input is paused while the bar is open.
+- **Settings app:** the main options (resolution, 30 fps races, shadows, particle effects, Siri
+  Remote steering sensitivity) are in the Apple TV's **Settings > Apps > WiiCompiled**
+  (`runtime/resources/tvos/Settings.bundle`, `src/platform/tvos/settings_app_tvos.cpp`). A value
+  changed there is written to Config.toml the next time the game starts; the page always shows
+  what the game uses, including changes made in the settings bar.
+- **Settings bar** (the desktop's F10), for everything else: hold the Siri Remote's touch surface
+  down and press **Play/Pause** twice. Move with the D-pad or the remote's arrows, confirm with
+  **A** or **Select**, go back with **B** or **Menu**; **Play/Pause** or **Menu** closes it. A
+  controller's **View / Share / Create** button opens and closes it too. The game's input is paused while the bar is open.
 - **Siri Remote Menu** during play opens the exit prompt (the desktop's Escape), except with a
   first-generation remote (below), where Menu is the game's Back. The **TV** button returns to
   the Home screen as usual.
@@ -221,7 +226,8 @@ present.
   - **Steering sensitivity** (settings bar > Controller settings > Siri Remote, 1 to 10, saved as
     `siri_remote_steering` under `[controller]`): how far you turn the remote for full lock, 100 - 5
     x level degrees. The default 6 is 70 degrees; 9 is the old fixed 55 degrees. It applies at
-    once, also mid-race (pause with Menu, then Play/Pause opens the settings bar).
+    once, also mid-race (pause with Menu, then open the settings bar), or at the next launch when
+    chosen in Settings > Apps > WiiCompiled.
   - `MKW_SIRI_REMOTE=0` in the launch environment turns this off; `MKW_SIRI_REMOTE_LOCK` (degrees
     of tilt for full lock, 10 to 120, read at launch; a valid value replaces the sensitivity level
     for that launch), `MKW_SIRI_REMOTE_DEADZONE` (default 5), `MKW_SIRI_REMOTE_SHAKE` (g, default 1.3) and `MKW_SIRI_REMOTE_INVERT=1` tune it

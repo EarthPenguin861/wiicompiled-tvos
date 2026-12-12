@@ -121,6 +121,14 @@ namespace RuntimeConfigBackup {
 bool Load(std::string& text) noexcept;
 void Save(const std::string& text) noexcept;
 }
+// WiiCompiled's page in the Settings app: applies what was chosen there since the last launch to
+// the loaded config (and Config.toml), then shows the current values on the page
+// (src/platform/tvos/settings_app_tvos.cpp).
+namespace RuntimeSettingsApp {
+void Sync(RuntimeUserConfig& config) noexcept;
+// Shows the current values on the page; called again when the settings bar changes one.
+void Publish(const RuntimeUserConfig& config) noexcept;
+}
 #endif
 
 namespace RuntimeConfigFile {
@@ -597,7 +605,13 @@ inline RuntimeUserConfig LoadConfigFile() {
 }
 
 inline const RuntimeUserConfig& Get() {
-    static RuntimeUserConfig config = LoadConfigFile();
+    static RuntimeUserConfig config = [] {
+        RuntimeUserConfig loaded = LoadConfigFile();
+#if MKW_HOST_TVOS
+        RuntimeSettingsApp::Sync(loaded);
+#endif
+        return loaded;
+    }();
     return config;
 }
 
@@ -702,6 +716,9 @@ inline std::string FormatString(std::string_view value) {
 
 inline bool SetResolutionMultiplier(float value) {
     Mutable().resolutionMultiplier = value;
+#if MKW_HOST_TVOS
+    RuntimeSettingsApp::Publish(Get());
+#endif
     std::ostringstream formatted;
     formatted << value;
     return WriteSetting("video", "resolution_multiplier", formatted.str());
@@ -940,6 +957,9 @@ inline bool ShadowsEnabled(bool fallback) {
 
 inline bool SetShadowsEnabled(bool value) {
     Mutable().shadows = value;
+#if MKW_HOST_TVOS
+    RuntimeSettingsApp::Publish(Get());
+#endif
     return WriteSetting("video", "shadows", value ? "true" : "false");
 }
 
@@ -949,6 +969,9 @@ inline bool ParticlesEnabled(bool fallback) {
 
 inline bool SetParticlesEnabled(bool value) {
     Mutable().particles = value;
+#if MKW_HOST_TVOS
+    RuntimeSettingsApp::Publish(Get());
+#endif
     return WriteSetting("video", "particles", value ? "true" : "false");
 }
 
@@ -1010,6 +1033,9 @@ inline bool Race30FpsEnabled(bool fallback = false) {
 
 inline bool SetRace30FpsEnabled(bool value) {
     Mutable().race30Fps = value;
+#if MKW_HOST_TVOS
+    RuntimeSettingsApp::Publish(Get());
+#endif
     return WriteSetting("video", "race_30fps", value ? "true" : "false");
 }
 
@@ -1030,6 +1056,9 @@ inline int32_t SiriRemoteSteering(int32_t fallback) {
 
 inline bool SetSiriRemoteSteering(int32_t value) {
     Mutable().siriRemoteSteering = value;
+#if MKW_HOST_TVOS
+    RuntimeSettingsApp::Publish(Get());
+#endif
     return WriteSetting("controller", "siri_remote_steering", std::to_string(value));
 }
 
