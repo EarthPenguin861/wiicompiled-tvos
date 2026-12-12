@@ -10,6 +10,10 @@ on:
   push:
     tags:
       - '*'
+      # tvOS build tags (tvos-<run>, tvos4k-<n>) only mark commits for the tvOS build's releases; they
+      # have no use for a desktop installer, which also stays public as a 256 MB artifact for 90 days.
+      - '!tvos-*'
+      - '!tvos4k-*'
   workflow_dispatch:
     inputs:
       version:
