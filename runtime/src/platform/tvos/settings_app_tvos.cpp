@@ -166,7 +166,9 @@ void Publish(const RuntimeUserConfig& config, const char* savedKey) noexcept {
         {"steering", std::to_string(config.siriRemoteSteering.value_or(SiriRemote::kDefaultSteering))},
     };
     for (const auto& [key, value] : current) {
-        if (Unsaved().count(key) != 0) {
+        // After a settings-bar change only that option is refreshed: another option chosen on the
+        // page while the game was in the background stays pending for the next launch.
+        if (Unsaved().count(key) != 0 || (savedKey != nullptr && std::string(savedKey) != key)) {
             continue;
         }
         Write(key, value);
