@@ -3,7 +3,7 @@
 #   extract -> translate -> cross-compile for tvOS -> bundle the user's game data -> sign -> install.
 #
 # The translation and the C++ build are the same as Launcher/local-build-macos.command; only the
-# native configure targets tvOS (arm64) instead of the host. See docs/building-tvos.md.
+# native configure targets tvOS (arm64) instead of the host. See README.md.
 # Must stay compatible with macOS's bash 3.2.
 set -euo pipefail
 
@@ -291,7 +291,7 @@ else
     step bundle 'Assembling WiiCompiled.app without the game data (--no-bundle-data)'
     rsync -a --delete --exclude '/_CodeSignature' --exclude '/embedded.mobileprovision' "$built_app/" "$app/"
     rm -rf "$app/DATA"
-    note 'The app reads the game files from Library/Caches/WiiCompiled/DATA in its container; copy them there once (docs/building-tvos.md)'
+    note 'The app reads the game files from Library/Caches/WiiCompiled/DATA in its container; copy them there once (README.md)'
 fi
 rm -rf "$app/_CodeSignature" "$app/embedded.mobileprovision"
 # WiiCompiled's page in the Settings app (Settings > Apps > WiiCompiled; settings_app_tvos.cpp).
@@ -379,7 +379,7 @@ else
                 fi
             done
         done
-        [[ -n "$best" ]] || fail "no unexpired tvOS provisioning profile covers $bundle_id; see docs/building-tvos.md (\"Signing\") or pass --provisioning-profile"
+        [[ -n "$best" ]] || fail "no unexpired tvOS provisioning profile covers $bundle_id; see README.md (\"Signing\") or pass --provisioning-profile"
         profile_path=$best
         decode_profile "$profile_plist" "$profile_path"
     fi

@@ -38,7 +38,7 @@ if(WIN32 AND MINGW AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_
 elseif(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
     # Apple TV (device, or the arm64 Apple TV Simulator on Apple Silicon). Must
     # precede the macOS branch: APPLE is true for every Darwin target.
-    # See docs/building-tvos.md and Launcher/tvos/build-tvos.command.
+    # See README.md and Launcher/tvos/build-tvos.command.
     if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
         message(FATAL_ERROR
             "WiiCompiled for tvOS supports arm64 only; configure with -DCMAKE_OSX_ARCHITECTURES=arm64 "

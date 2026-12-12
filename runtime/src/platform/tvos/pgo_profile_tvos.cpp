@@ -1,4 +1,4 @@
-// Profile-guided optimization, collection side (docs/building-tvos.md, "Profile-guided optimization").
+// Profile-guided optimization, collection side (README.md, "Profile-guided optimization").
 //
 // A build configured with MKW_TVOS_PGO=generate compiles the game code with -fprofile-instr-generate
 // and defines MKW_PGO_GENERATE. Such a build never exits normally on the Apple TV (the system kills

@@ -98,7 +98,7 @@ else()
     set(MKW_TRANSLATED_SLP_OPTION -fno-slp-vectorize)
 endif()
 
-# Profile-guided optimization of the game code on tvOS (docs/building-tvos.md): empty for off,
+# Profile-guided optimization of the game code on tvOS (README.md): empty for off,
 # "generate" for a build that counts which code runs (Launcher/tvos/build-tvos.command --pgo-generate),
 # or the path of a merged .profdata to optimize with (--pgo-use). It covers the translated game code
 # and the runtime; Aurora, Dawn and SDL are unchanged.
@@ -126,7 +126,7 @@ elseif(MKW_PLATFORM_TVOS AND NOT MKW_TVOS_PGO STREQUAL "")
     message(STATUS "Profile-guided optimization with ${MKW_TVOS_PGO}")
 endif()
 
-# ThinLTO on tvOS (docs/building-tvos.md): the translated game code and mkw_runtime_common are
+# ThinLTO on tvOS (README.md): the translated game code and mkw_runtime_common are
 # compiled to bitcode and optimized again when the executable links, so a small function in one shard
 # or runtime file can be inlined into its callers in another. Aurora, Dawn, SDL, the Objective-C++
 # platform files and the generated game data stay ordinary objects.
@@ -441,7 +441,7 @@ if(MKW_PLATFORM_TVOS)
         target_link_options(WiiCompiled PRIVATE ${MKW_LTO_LINK_OPTIONS})
     endif()
     # Lays out the functions a 2P race keeps busy next to each other (game thread first). Link layout
-    # only; off because it measured ~1 ms per frame slower on the Apple TV HD (docs/building-tvos.md).
+    # only; off because it measured ~1 ms per frame slower on the Apple TV HD (README.md).
     # Regenerate with Launcher/tvos/make-order-file.py from a sampling profile.
     option(MKW_TVOS_LINK_ORDER "Order the tvOS executable's hot functions from WiiCompiled.order" OFF)
     if(MKW_TVOS_LINK_ORDER)
@@ -463,7 +463,7 @@ if(MKW_HAVE_RETRO_REWIND)
     mkw_add_product_icon(RetroRewind)
     if(MKW_PLATFORM_TVOS)
         # Builds, but the tvOS port only supports and documents the base game:
-        # see docs/building-tvos.md.
+        # see README.md.
         mkw_configure_tvos_bundle(RetroRewind "Retro Rewind" "${MKW_TVOS_BUNDLE_IDENTIFIER}.retrorewind")
         if(MKW_PGO_GENERATE)
             target_link_options(RetroRewind PRIVATE -fprofile-instr-generate)

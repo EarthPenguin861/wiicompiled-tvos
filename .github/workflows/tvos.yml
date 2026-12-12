@@ -1,4 +1,4 @@
-# Builds the Apple TV app (docs/building-tvos.md) on a GitHub-hosted Mac.
+# Builds the Apple TV app (README.md) on a GitHub-hosted Mac.
 #
 # Game data never enters the repository. It is uploaded once, AES-256 encrypted, as the assets of
 # the release tagged `game-data` (Launcher/tvos/encrypt-game-data.sh), and decrypted here with the
@@ -28,11 +28,11 @@ on:
           - bundled
           - separate
       translated_slp:
-        description: Experimental - compile the translated game code with SLP vectorization (docs/building-tvos.md)
+        description: Experimental - compile the translated game code with SLP vectorization (README.md)
         type: boolean
         default: false
       thin_lto:
-        description: Experimental - optimize the game code and runtime across files with ThinLTO (docs/building-tvos.md)
+        description: Experimental - optimize the game code and runtime across files with ThinLTO (README.md)
         type: boolean
         default: false
       pgo:
@@ -66,7 +66,7 @@ jobs:
       - name: Check the data key secret
         run: |
           if [ -z "$MKW_DATA_KEY" ]; then
-            echo "::error::The MKW_DATA_KEY repository secret is missing (see docs/building-tvos.md)."
+            echo "::error::The MKW_DATA_KEY repository secret is missing (see README.md)."
             exit 1
           fi
 
