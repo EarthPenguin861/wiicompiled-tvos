@@ -75,11 +75,17 @@ jobs:
           df -h /
           selected=$(dirname "$(dirname "$(xcode-select -p)")")
           echo "Selected Xcode: $selected"
-          # Other Xcode versions, simulator runtimes and the Android SDK are unused by a device build.
+          # Other Xcode versions, simulator runtimes and the Android SDK are unused by a device build,
+          # except a tvOS runtime: actool needs one to compile the layered app icon (--app-art).
           for xcode in /Applications/Xcode*.app; do
             [ "$xcode" = "$selected" ] || sudo rm -rf "$xcode"
           done
-          xcrun simctl runtime delete all >/dev/null 2>&1 || true
+          xcrun simctl runtime list -j 2>/dev/null | python3 -c '
+          import json, sys
+          for rid, rt in json.load(sys.stdin).items():
+              if "appletv" not in rt.get("platformIdentifier", "").lower():
+                  print(rid)' | while read -r rid; do xcrun simctl runtime delete "$rid" >/dev/null 2>&1 || true; done
+          xcrun simctl list runtimes
           sudo rm -rf "${ANDROID_HOME:-/nonexistent}" "$HOME/Library/Android" /usr/local/share/android-sdk || true
           df -h /
 
@@ -133,6 +139,12 @@ jobs:
             rm -f "$RUNNER_TEMP/tvos-art.tar.enc"
             ls -l "$RUNNER_TEMP/art"
             echo "APP_ART=$RUNNER_TEMP/art" >> "$GITHUB_ENV"
+            # actool renders the layered icon through a tvOS simulator runtime.
+            if ! xcrun simctl list runtimes | grep -q 'tvOS'; then
+              echo "No tvOS simulator runtime on this runner; downloading one for actool."
+              xcodebuild -downloadPlatform tvOS
+              xcrun simctl list runtimes
+            fi
           else
             echo "No tvos-art.tar.enc on the game-data release; building without an app icon."
           fi
