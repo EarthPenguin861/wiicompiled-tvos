@@ -174,6 +174,15 @@ value chosen in the settings bar is saved and wins. The startup log names the ch
 (`deviceTier=appletv-4k`), and `MKW_DEVICE_TIER=hd` or `=4k` forces it. For the best code on a 4K
 only, build with `cpu=apple-a10` (first generation and later).
 
+### Home-screen icon and Top Shelf
+
+The repository has no Apple TV artwork. To give the app an icon, put your own pictures in a folder
+with the file names listed in `Launcher/tvos/app-art-catalog.py` (a layered 400x240 icon at 1x and 2x,
+back / optional middle / front, and the Top Shelf banners) and pass `--app-art DIR` to
+`build-tvos.command`. On GitHub, upload them encrypted to the `game-data` release as
+`tvos-art.tar.enc` (a tar of those files, encrypted like the game data); the workflow uses it when
+present.
+
 ## Controls
 
 - **Playing:** a controller is mapped to the GameCube controller, exactly as on desktop builds.

@@ -120,6 +120,22 @@ jobs:
           du -sh Assets/DATA
           df -h /
 
+      - name: Restore the app art
+        run: |
+          # Optional: your own icon and Top Shelf pictures (Launcher/tvos/app-art-catalog.py), uploaded
+          # encrypted like the game data as tvos-art.tar.enc. Without it the app has no icon.
+          if gh release view game-data --json assets -q '.assets[].name' | grep -qx 'tvos-art.tar.enc'; then
+            mkdir -p "$RUNNER_TEMP/art"
+            gh release download game-data --dir "$RUNNER_TEMP" --pattern 'tvos-art.tar.enc'
+            "$OPENSSL" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:MKW_DATA_KEY \
+              -in "$RUNNER_TEMP/tvos-art.tar.enc" | tar -xf - -C "$RUNNER_TEMP/art"
+            rm -f "$RUNNER_TEMP/tvos-art.tar.enc"
+            ls -l "$RUNNER_TEMP/art"
+            echo "APP_ART=$RUNNER_TEMP/art" >> "$GITHUB_ENV"
+          else
+            echo "No tvos-art.tar.enc on the game-data release; building without an app icon."
+          fi
+
       - name: Show the profile toolchain
         if: inputs.pgo == 'generate' || inputs.pgo == 'use'
         run: |
@@ -167,7 +183,8 @@ jobs:
             --ipa ${{ inputs.game_data == 'separate' && '--no-bundle-data' || '' }} \
             ${{ inputs.translated_slp && '--translated-slp' || '' }} \
             ${{ inputs.thin_lto && '--thin-lto' || '' }} \
-            "${pgo[@]}"
+            "${pgo[@]}" \
+            ${APP_ART:+--app-art "$APP_ART"}
           df -h /
 
       - name: Publish the encrypted IPA

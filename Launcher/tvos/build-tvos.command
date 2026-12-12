@@ -71,6 +71,8 @@ Build
   --dotnet PATH                   Override dotnet
   --translator-bin PATH           Use a self-contained Translator.Cli executable
   --setup-version VERSION         Version recorded in the runtime log and Info.plist
+  --app-art DIR                   Your own home-screen icon (layered) and Top Shelf pictures, compiled
+                                  into the app (file names: Launcher/tvos/app-art-catalog.py)
 EOF
 }
 
@@ -83,6 +85,7 @@ thin_lto=OFF
 pgo=""
 force_clean=0; parallel=0; cmake_bin=cmake; ninja_bin=ninja; dotnet_bin=dotnet; translator_bin=""
 setup_version=""
+app_art=""
 while (($#)); do
     case "$1" in
         --workspace) workspace=${2:-}; shift 2 ;;
@@ -114,6 +117,8 @@ while (($#)); do
         --dotnet) dotnet_bin=${2:-}; shift 2 ;;
         --translator-bin) translator_bin=${2:-}; shift 2 ;;
         --setup-version) setup_version=${2:-}; shift 2 ;;
+        --app-art) app_art=${2:-}; [[ -d "$app_art" ]] || fail "--app-art needs a folder of pictures"
+                   app_art=$(cd "$app_art" && pwd); shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) fail "unknown option: $1" ;;
     esac
@@ -289,6 +294,22 @@ else
     note 'The app reads the game files from Library/Caches/WiiCompiled/DATA in its container; copy them there once (docs/building-tvos.md)'
 fi
 rm -rf "$app/_CodeSignature" "$app/embedded.mobileprovision"
+if [[ -n "$app_art" ]]; then
+    step art 'Compiling the app icon and Top Shelf pictures into WiiCompiled.app'
+    art_work=$(mktemp -d "${TMPDIR:-/tmp}/wiicompiled-tvos-art.XXXXXX")
+    python3 "$workspace/Launcher/tvos/app-art-catalog.py" "$app_art" "$art_work/Assets.xcassets"
+    if (( simulator )); then art_platform=appletvsimulator; else art_platform=appletvos; fi
+    # actool writes Assets.car into the bundle and the icon / Top Shelf keys into a partial
+    # Info.plist, which is merged into the app's own (CFBundleIcons, TVTopShelfImage).
+    xcrun actool "$art_work/Assets.xcassets" --compile "$app" --platform "$art_platform" \
+        --minimum-deployment-target "$deployment_target" --target-device tv \
+        --app-icon 'App Icon & Top Shelf Image' --output-partial-info-plist "$art_work/art.plist" \
+        --errors --warnings --output-format human-readable-text || fail 'actool could not compile the app art'
+    [[ -f "$app/Assets.car" ]] || fail 'actool wrote no Assets.car'
+    /usr/libexec/PlistBuddy -c "Merge $art_work/art.plist" "$app/Info.plist" || fail 'could not add the app art to Info.plist'
+    plutil -p "$art_work/art.plist"
+    rm -rf "$art_work"
+fi
 bundle_kib=$(du -sk "$app" | awk '{print $1}')
 note "WiiCompiled.app is $(( bundle_kib / 1024 )) MiB"
 if (( bundle_kib > 4 * 1024 * 1024 )); then
