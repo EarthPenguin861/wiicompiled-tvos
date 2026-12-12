@@ -151,7 +151,10 @@ void Sync(RuntimeUserConfig& config) noexcept {
     Publish(config);
 }
 
-void Publish(const RuntimeUserConfig& config) noexcept {
+void Publish(const RuntimeUserConfig& config, const char* savedKey) noexcept {
+    if (savedKey != nullptr) {
+        Unsaved().erase(savedKey);
+    }
     // Show what the game uses now, with the same per-device defaults the game falls back to.
     const bool slow = HostDevice::IsSlowAppleTv();
     const std::pair<const char*, std::string> current[] = {

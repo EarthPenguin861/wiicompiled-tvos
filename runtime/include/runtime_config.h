@@ -126,8 +126,9 @@ void Save(const std::string& text) noexcept;
 // (src/platform/tvos/settings_app_tvos.cpp).
 namespace RuntimeSettingsApp {
 void Sync(RuntimeUserConfig& config) noexcept;
-// Shows the current values on the page; called again when the settings bar changes one.
-void Publish(const RuntimeUserConfig& config) noexcept;
+// Shows the current values on the page; called again when the settings bar has saved one
+// (savedKey: that option's page key, which also clears an earlier failed save of it).
+void Publish(const RuntimeUserConfig& config, const char* savedKey = nullptr) noexcept;
 }
 #endif
 
@@ -716,12 +717,15 @@ inline std::string FormatString(std::string_view value) {
 
 inline bool SetResolutionMultiplier(float value) {
     Mutable().resolutionMultiplier = value;
-#if MKW_HOST_TVOS
-    RuntimeSettingsApp::Publish(Get());
-#endif
     std::ostringstream formatted;
     formatted << value;
-    return WriteSetting("video", "resolution_multiplier", formatted.str());
+    const bool saved = WriteSetting("video", "resolution_multiplier", formatted.str());
+#if MKW_HOST_TVOS
+    if (saved) {
+        RuntimeSettingsApp::Publish(Get(), "resolution");
+    }
+#endif
+    return saved;
 }
 
 inline bool SetWindowSize(uint32_t width, uint32_t height) {
@@ -957,10 +961,13 @@ inline bool ShadowsEnabled(bool fallback) {
 
 inline bool SetShadowsEnabled(bool value) {
     Mutable().shadows = value;
+    const bool saved = WriteSetting("video", "shadows", value ? "true" : "false");
 #if MKW_HOST_TVOS
-    RuntimeSettingsApp::Publish(Get());
+    if (saved) {
+        RuntimeSettingsApp::Publish(Get(), "shadows");
+    }
 #endif
-    return WriteSetting("video", "shadows", value ? "true" : "false");
+    return saved;
 }
 
 inline bool ParticlesEnabled(bool fallback) {
@@ -969,10 +976,13 @@ inline bool ParticlesEnabled(bool fallback) {
 
 inline bool SetParticlesEnabled(bool value) {
     Mutable().particles = value;
+    const bool saved = WriteSetting("video", "particles", value ? "true" : "false");
 #if MKW_HOST_TVOS
-    RuntimeSettingsApp::Publish(Get());
+    if (saved) {
+        RuntimeSettingsApp::Publish(Get(), "particles");
+    }
 #endif
-    return WriteSetting("video", "particles", value ? "true" : "false");
+    return saved;
 }
 
 inline bool MetalFxSpatialUpscaling(bool fallback = false) {
@@ -1033,10 +1043,13 @@ inline bool Race30FpsEnabled(bool fallback = false) {
 
 inline bool SetRace30FpsEnabled(bool value) {
     Mutable().race30Fps = value;
+    const bool saved = WriteSetting("video", "race_30fps", value ? "true" : "false");
 #if MKW_HOST_TVOS
-    RuntimeSettingsApp::Publish(Get());
+    if (saved) {
+        RuntimeSettingsApp::Publish(Get(), "race_30fps");
+    }
 #endif
-    return WriteSetting("video", "race_30fps", value ? "true" : "false");
+    return saved;
 }
 
 // Whether background music should duck automatically for other media playback.
@@ -1056,10 +1069,13 @@ inline int32_t SiriRemoteSteering(int32_t fallback) {
 
 inline bool SetSiriRemoteSteering(int32_t value) {
     Mutable().siriRemoteSteering = value;
+    const bool saved = WriteSetting("controller", "siri_remote_steering", std::to_string(value));
 #if MKW_HOST_TVOS
-    RuntimeSettingsApp::Publish(Get());
+    if (saved) {
+        RuntimeSettingsApp::Publish(Get(), "steering");
+    }
 #endif
-    return WriteSetting("controller", "siri_remote_steering", std::to_string(value));
+    return saved;
 }
 
 // [remote] url ("http://host:port") of the local game server; empty when there is none.
