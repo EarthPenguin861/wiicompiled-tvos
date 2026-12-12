@@ -306,7 +306,7 @@ if [[ -n "$app_art" ]]; then
         --app-icon 'App Icon & Top Shelf Image' --output-partial-info-plist "$art_work/art.plist" \
         --errors --warnings --output-format human-readable-text || fail 'actool could not compile the app art'
     [[ -f "$app/Assets.car" ]] || fail 'actool wrote no Assets.car'
-    /usr/libexec/PlistBuddy -c "Merge $art_work/art.plist" "$app/Info.plist" || fail 'could not add the app art to Info.plist'
+    /usr/libexec/PlistBuddy -c "Merge '$art_work/art.plist'" "$app/Info.plist" || fail 'could not add the app art to Info.plist'
     plutil -p "$art_work/art.plist"
     rm -rf "$art_work"
 fi

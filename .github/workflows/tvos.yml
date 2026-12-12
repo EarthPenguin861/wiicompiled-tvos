@@ -124,7 +124,8 @@ jobs:
         run: |
           # Optional: your own icon and Top Shelf pictures (Launcher/tvos/app-art-catalog.py), uploaded
           # encrypted like the game data as tvos-art.tar.enc. Without it the app has no icon.
-          if gh release view game-data --json assets -q '.assets[].name' | grep -qx 'tvos-art.tar.enc'; then
+          assets=$(gh release view game-data --json assets -q '.assets[].name')  # fails the step if unreadable
+          if grep -Fqx 'tvos-art.tar.enc' <<<"$assets"; then
             mkdir -p "$RUNNER_TEMP/art"
             gh release download game-data --dir "$RUNNER_TEMP" --pattern 'tvos-art.tar.enc'
             "$OPENSSL" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:MKW_DATA_KEY \
