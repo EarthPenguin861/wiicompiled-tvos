@@ -140,7 +140,7 @@ jobs:
             ls -l "$RUNNER_TEMP/art"
             echo "APP_ART=$RUNNER_TEMP/art" >> "$GITHUB_ENV"
             # actool renders the layered icon through a tvOS simulator runtime.
-            if ! xcrun simctl list runtimes | grep -q 'tvOS'; then
+            if ! xcrun simctl list runtimes available | grep -q 'tvOS'; then
               echo "No tvOS simulator runtime on this runner; downloading one for actool."
               xcodebuild -downloadPlatform tvOS
               xcrun simctl list runtimes
