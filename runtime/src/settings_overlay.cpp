@@ -1883,6 +1883,8 @@ void UpdateBootShaderState() {
     if (queued == 0 || now - g_bootShaderWaitStart > kBootShaderWaitLimit) {
         g_bootShadersReady.store(true, std::memory_order_release);
     }
+    // Every core may compile while the wait screen is up; afterwards they belong to the game again.
+    aurora_set_pipeline_boost(BootShaderWait());
 }
 
 void DrawExitPrompt() {
@@ -2357,6 +2359,10 @@ void NotifyStrapInputAccepted() noexcept {
         g_startupDismissFrame.store(g_presentedFrame + kStrapTransitionCoverFrames,
                                     std::memory_order_release);
     }
+}
+
+bool BootShaderWait() noexcept {
+    return g_bootShaderNotice && !g_bootShadersReady.load(std::memory_order_acquire);
 }
 
 void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }

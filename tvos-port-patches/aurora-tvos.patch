@@ -276,7 +276,7 @@ index 0f2a02a..1ba3ca9 100644
  AuroraImguiFrame* aurora_end_frame_window();
  // Takes ownership of frame.
 diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
-index 8422b2a..54777a6 100644
+index 8422b2a..be0e330 100644
 --- a/include/aurora/gfx.h
 +++ b/include/aurora/gfx.h
 @@ -44,7 +44,29 @@ typedef struct {
@@ -309,6 +309,16 @@ index 8422b2a..54777a6 100644
  float aurora_get_fps();
  void aurora_get_present_timing(AuroraPresentTiming* timing);
  
+@@ -77,6 +99,9 @@ uint32_t aurora_get_frame_interpolation_fps();
+ void aurora_set_skip_unready_pipelines(bool enabled);
+ bool aurora_get_skip_unready_pipelines();
+ uint32_t aurora_get_queued_pipeline_count();
++// While enabled, extra workers on the otherwise unused cores help compile queued pipelines. Meant for
++// a loading screen: during play the one or two regular workers leave the cores to the game.
++void aurora_set_pipeline_boost(bool enabled);
+ 
+ // Controls whether display copies bypass the vertical copy filter.
+ void aurora_set_disable_copy_filter(bool disabled);
 diff --git a/include/dolphin/gx/GXGeometry.h b/include/dolphin/gx/GXGeometry.h
 index 6f90958..cea1124 100644
 --- a/include/dolphin/gx/GXGeometry.h
@@ -662,6 +672,100 @@ index 9e1152c..ade47e8 100644
  inline constexpr uint64_t StagingBufferSize = UniformBufferSize + VertexBufferSize + IndexBufferSize +
                                                StorageBufferSize + (UseTextureBuffer ? TextureUploadSize : 0);
  
+diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
+index e349eed..0c29a03 100644
+--- a/lib/gfx/pipeline_cache.cpp
++++ b/lib/gfx/pipeline_cache.cpp
+@@ -28,6 +28,7 @@
+ #include <type_traits>
+ #include <vector>
+ 
++#include <aurora/gfx.h>
+ #include <SDL3/SDL_iostream.h>
+ #include <absl/container/flat_hash_map.h>
+ #include <absl/container/flat_hash_set.h>
+@@ -93,6 +94,10 @@ static std::vector<std::thread> g_pipelineThreads;
+ static std::atomic_bool g_pipelineThreadEnd = false;
+ static std::condition_variable g_pipelineQueueCv;
+ static std::condition_variable g_pipelineReadyCv;
++// Helper workers sleep on their own condition variable: one woken in place of a regular worker while
++// the boost is off would swallow the wakeup and leave the job waiting.
++static std::condition_variable g_pipelineHelperCv;
++static std::atomic_bool g_pipelineBoost = false;
+ static absl::flat_hash_map<PipelineRef, CompiledPipeline> g_pipelines;
+ static absl::flat_hash_set<PipelineRef> g_requiredPipelines;
+ static absl::flat_hash_map<HashType, KnownPipeline> g_knownPipelines;
+@@ -1003,7 +1008,7 @@ static void pipeline_cache_writer() {
+   }
+ }
+ 
+-static void pipeline_worker() {
++static void pipeline_worker(bool helper = false) {
+ #ifdef TRACY_ENABLE
+   tracy::SetThreadName("Pipeline compilation thread");
+ #endif
+@@ -1014,8 +1019,11 @@ static void pipeline_worker() {
+       std::unique_lock lock{g_pipelineMutex};
+       if (g_hasPipelineThread) {
+         // Another worker may have consumed the remaining jobs since our last iteration.
+-        g_pipelineQueueCv.wait(lock, [] {
+-          return !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty() || g_pipelineThreadEnd;
++        (helper ? g_pipelineHelperCv : g_pipelineQueueCv).wait(lock, [helper] {
++          if (g_pipelineThreadEnd) {
++            return true;
++          }
++          return (!helper || g_pipelineBoost) && (!g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty());
+         });
+       } else if (g_pipelineQueue.empty() && g_backgroundPipelineQueue.empty()) {
+         return;
+@@ -1194,7 +1202,12 @@ void initialize_pipeline_cache() {
+     const auto workerCount = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+ 
+     for (unsigned int i = 0; i < workerCount; ++i) {
+-      g_pipelineThreads.emplace_back(pipeline_worker);
++      g_pipelineThreads.emplace_back(pipeline_worker, false);
++    }
++    const auto cores = std::max(std::thread::hardware_concurrency(), 2u);
++    const auto helperCount = std::min(cores - workerCount, 3u);
++    for (unsigned int i = 0; i < helperCount; ++i) {
++      g_pipelineThreads.emplace_back(pipeline_worker, true);
+     }
+   }
+ 
+@@ -1216,6 +1229,7 @@ void shutdown_pipeline_cache() {
+       g_pipelineThreadEnd = true;
+     }
+     g_pipelineQueueCv.notify_all();
++    g_pipelineHelperCv.notify_all();
+     g_pipelineReadyCv.notify_all();
+ 
+     for (auto& worker : g_pipelineThreads) {
+@@ -1259,6 +1273,19 @@ void end_pipeline_frame() {
+   }
+ }
+ 
++static void set_pipeline_boost(bool enabled) {
++  {
++    std::lock_guard lock{g_pipelineMutex};
++    if (g_pipelineBoost == enabled) {
++      return;
++    }
++    g_pipelineBoost = enabled;
++  }
++  if (enabled) {
++    g_pipelineHelperCv.notify_all();
++  }
++}
++
+ static thread_local bool t_requireReadyPipelines = false;
+ 
+ RequireReadyPipelinesScope::RequireReadyPipelinesScope(bool enabled) noexcept : m_previous(t_requireReadyPipelines) {
+@@ -1302,3 +1329,5 @@ bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {
+ }
+ 
+ } // namespace aurora::gfx
++
++void aurora_set_pipeline_boost(bool enabled) { aurora::gfx::set_pipeline_boost(enabled); }
 diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
 index 6981e05..3ce4498 100644
 --- a/lib/gfx/recording.cpp
