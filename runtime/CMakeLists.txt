@@ -255,6 +255,9 @@ set(MKW_PPC_SEMANTIC_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/ppc_quantized.cpp"
     # Natives that must round exactly like the translated paired-single code they replace.
     "${CMAKE_CURRENT_LIST_DIR}/src/hle/math_natives.cpp")
+# The phone remote's parsers use short file-local helper names (Lower, Trim, Json...); keep them out of the unity batches.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/phone_remote.cpp" "${CMAKE_CURRENT_LIST_DIR}/src/qr_code.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 set_source_files_properties(${MKW_PPC_SEMANTIC_RUNTIME_SOURCES} PROPERTIES
     SKIP_UNITY_BUILD_INCLUSION ON
     SKIP_PRECOMPILE_HEADERS ON

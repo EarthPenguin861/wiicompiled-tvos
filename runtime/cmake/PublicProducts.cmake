@@ -400,6 +400,16 @@ function(mkw_configure_product target)
         "${MKW_INITIAL_PIPELINE_CACHE}"
         "$<TARGET_FILE_DIR:${target}>/initial_pipeline_cache.db" VERBATIM)
 
+    # The controller page the Apple TV serves to a phone paired from the settings bar
+    # (src/platform/tvos/phone_server_tvos.cpp reads phone_remote/index.html beside the executable).
+    if(MKW_PLATFORM_TVOS AND EXISTS "${MKW_RUNTIME_SOURCE_DIR}/resources/phone_remote/index.html")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/phone_remote"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${MKW_RUNTIME_SOURCE_DIR}/resources/phone_remote/index.html"
+                "$<TARGET_FILE_DIR:${target}>/phone_remote/index.html")
+    endif()
+
     # Non-Windows TLS (runtime/src/hle/net/network_ssl.cpp's mbed TLS path) needs a trusted root
     # CA bundle to verify server certificates against - Windows gets this for free from the OS via
     # Schannel, mbed TLS does not ship one itself. Not SHA256-pinned like the DSP ROM above: unlike

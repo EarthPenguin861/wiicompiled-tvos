@@ -18,6 +18,9 @@
 #include "platform/host_device.h"
 #if MKW_HOST_TVOS
 #include "platform/siri_remote.h"
+#include "phone_remote.h"
+#include "platform/phone_server.h"
+#include "qr_code.h"
 #endif
 
 #include <imgui.h>
@@ -1571,6 +1574,70 @@ void SendModsRequest(const char* method, std::string what) {
     }).detach();
 }
 
+
+#if MKW_HOST_TVOS
+// "Pair phone": a QR code that opens the controller page served by phone_server_tvos.cpp (a phone
+// becomes a Wii Wheel-style controller on the next free GameCube port, see ApplyPhones in pad.cpp),
+// the same address in text, and the phones that are connected. Opening the menu makes a new code;
+// a paired phone keeps working with the menu closed.
+bool g_phonePairingOpen = false;
+
+void DrawPhonePairingMenu() {
+    static QrCode::Code qr;
+    static std::string qrText;
+    static std::string address;
+    static uint64_t addressAtMs = 0;
+    PhoneRemote::Hub& hub = PhoneRemote::Hub::Instance();
+    const uint64_t now = PhoneRemote::NowMs();
+    if (addressAtMs == 0 || now - addressAtMs > 2000) { // the network can change under us
+        address = PhoneServer::LocalAddress();
+        addressAtMs = now;
+    }
+    const std::string url = address.empty() ? std::string() : PhoneServer::PairingUrl(hub.Token(now));
+    if (url != qrText) {
+        qrText = url;
+        qr = {};
+        if (!url.empty() && !QrCode::Encode(url, qr)) qr = {};
+    }
+    if (qr.size > 0) {
+        // Dark modules on a white square with the four-module quiet zone scanners need.
+        const int quiet = 4, total = qr.size + 2 * quiet;
+        const float cell = std::max(3.0f, std::floor(ImGui::GetIO().DisplaySize.y * 0.40f / static_cast<float>(total)));
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(origin, {origin.x + cell * total, origin.y + cell * total}, IM_COL32(255, 255, 255, 255));
+        for (int y = 0; y < qr.size; ++y) {
+            for (int x = 0; x < qr.size; ++x) {
+                if (!qr.Dark(x, y)) continue;
+                const float px = origin.x + cell * (x + quiet), py = origin.y + cell * (y + quiet);
+                draw->AddRectFilled({px, py}, {px + cell, py + cell}, IM_COL32(0, 0, 0, 255));
+            }
+        }
+        ImGui::Dummy({cell * total, cell * total});
+        ImGui::TextUnformatted("Scan this with your phone's camera.");
+        ImGui::TextDisabled("%s", url.c_str());
+        if (PhoneServer::TlsAvailable()) {
+            ImGui::TextDisabled("The phone warns about the certificate (the TV made it itself):");
+            ImGui::TextDisabled("choose Advanced / Show Details, then continue.");
+        }
+        ImGui::TextDisabled("Hold the phone sideways like a Wii Wheel: tilt steers, 2 accelerates,");
+        ImGui::TextDisabled("1 brakes, B drifts, up/down uses the item, shake does a trick, + pauses.");
+    } else if (address.empty()) {
+        ImGui::TextUnformatted("The Apple TV has no network address.");
+        ImGui::TextDisabled("Connect it to Wi-Fi or Ethernet, then open this again.");
+    } else {
+        ImGui::TextUnformatted("Starting the phone server...");
+    }
+    ImGui::Separator();
+    const auto phones = hub.Phones(now);
+    if (phones.empty()) ImGui::TextDisabled("No phone yet");
+    for (const auto& phone : phones) {
+        ImGui::TextColored(phone.connected ? ImVec4(.5f, 1, .5f, 1) : ImVec4(.7f, .7f, .7f, 1), "Player %d  %s",
+                           phone.player, phone.connected ? "connected" : "reconnecting...");
+    }
+}
+#endif
+
 void DrawModsMenu() {
     PushMenuTextWrap();
     const auto now = std::chrono::steady_clock::now();
@@ -1963,6 +2030,29 @@ void DrawTopBar() {
             ImGui::EndMenu();
         }
     }
+
+#if MKW_HOST_TVOS
+    {
+        const int phonesConnected = PhoneRemote::Hub::Instance().ConnectedCount(PhoneRemote::NowMs());
+        char phoneLabel[48];
+        if (phonesConnected > 0) std::snprintf(phoneLabel, sizeof(phoneLabel), "Pair phone (%d connected)###pairphone", phonesConnected);
+        else std::snprintf(phoneLabel, sizeof(phoneLabel), "Pair phone###pairphone");
+        ImGui::SetNextWindowSizeConstraints(ImVec2(kControllerMenuWidth, 0.0f), ImVec2(FLT_MAX, viewport->Size.y * 0.9f));
+        const bool open = ImGui::BeginMenu(phoneLabel);
+        if (open && !g_phonePairingOpen) {
+            PhoneRemote::Hub::Instance().OpenPairing(PhoneRemote::NowMs()); // a new code each time it opens
+            PhoneServer::Start();
+            g_phonePairingOpen = true;
+        } else if (!open && g_phonePairingOpen) {
+            PhoneRemote::Hub::Instance().ClosePairing(); // the code stays good for its two minutes
+            g_phonePairingOpen = false;
+        }
+        if (open) {
+            DrawPhonePairingMenu();
+            ImGui::EndMenu();
+        }
+    }
+#endif
 
     const std::string audioLabel = g_audioMuted
         ? "Audio: Muted"

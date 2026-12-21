@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101418">
+<link rel="icon" href="data:,">
+<title>Wii Remote</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#101418;color:#e8eef4;font:600 14px/1.2 -apple-system,system-ui,Roboto,sans-serif;touch-action:none;overscroll-behavior:none}
+#app{position:fixed;inset:0;display:grid;grid-template-columns:32% 1fr 24%;grid-template-rows:auto 1fr;gap:2vmin;padding:max(2vmin,env(safe-area-inset-top)) max(3vmin,env(safe-area-inset-right)) max(2vmin,env(safe-area-inset-bottom)) max(3vmin,env(safe-area-inset-left))}
+#bar{grid-column:1/4;display:flex;align-items:center;gap:10px;height:9vh;min-height:30px}
+#leds{display:flex;gap:6px}
+.led{width:3.2vh;height:3.2vh;min-width:12px;min-height:12px;border-radius:50%;background:#2a323a;border:1px solid #3a444e}
+.led.on{background:var(--pc,#4aa8ff);border-color:var(--pc,#4aa8ff);box-shadow:0 0 8px var(--pc,#4aa8ff)}
+#status{flex:1;font-size:13px;opacity:.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#status.ok{color:#7be08a}#status.bad{color:#ff8a80}#status.wait{color:#ffd166}
+#fs{pointer-events:auto;border:1px solid #3a444e;background:#1b2229;color:#e8eef4;border-radius:8px;padding:6px 10px;font:inherit}
+.btn{position:relative;display:flex;align-items:center;justify-content:center;background:#222b33;border:2px solid #3a444e;color:#e8eef4;font-weight:800;border-radius:50%;transition:none}
+.btn.on{background:var(--pc,#4aa8ff);border-color:#fff;color:#0b1014}
+#left{display:flex;align-items:center;justify-content:center}
+#dpad{position:relative;width:min(100%,78vh);aspect-ratio:1;border-radius:50%;background:#1b2229;border:2px solid #3a444e}
+#dpad .arm{position:absolute;background:#2a343d;border-radius:10px}
+#dpad .h{left:6%;right:6%;top:34%;bottom:34%}
+#dpad .v{top:6%;bottom:6%;left:34%;right:34%}
+#dpad .ar{position:absolute;width:0;height:0;border:2.4vh solid transparent}
+#dpad .ar.u{top:9%;left:calc(50% - 2.4vh);border-bottom-color:#7a8a98;border-top:0}
+#dpad .ar.d{bottom:9%;left:calc(50% - 2.4vh);border-top-color:#7a8a98;border-bottom:0}
+#dpad .ar.l{left:9%;top:calc(50% - 2.4vh);border-right-color:#7a8a98;border-left:0}
+#dpad .ar.r{right:9%;top:calc(50% - 2.4vh);border-left-color:#7a8a98;border-right:0}
+#dpad .arm.on{background:var(--pc,#4aa8ff)}
+#mid{display:grid;grid-template-rows:auto 1fr 1fr;gap:2vmin;min-height:0}
+#small{display:flex;justify-content:center;gap:4vw;align-items:center}
+.sm{width:15vh;height:7.5vh;min-width:44px;min-height:34px;border-radius:999px;font-size:12px}
+#home{width:9vh;height:9vh;min-width:40px;min-height:40px}
+#abtn{justify-self:center;align-self:center;height:100%;aspect-ratio:1;max-width:100%;font-size:6vh}
+#bbtn{border-radius:5vh;font-size:5vh;letter-spacing:.2em;background:#2b2530;border-color:#5b4a66}
+#bbtn.on{background:var(--pc,#4aa8ff)}
+#right{display:flex;flex-direction:column;justify-content:space-around;align-items:center;min-height:0}
+#right .btn{width:min(100%,32vh);aspect-ratio:1;font-size:6vh}
+#over{position:fixed;inset:0;background:rgba(10,14,18,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;z-index:10;text-align:center;padding:20px}
+#over h1{margin:0;font-size:24px}
+#over p{margin:0;max-width:34em;opacity:.85;font-size:14px}
+#go{border:0;border-radius:14px;background:#4aa8ff;color:#06121c;font:800 22px system-ui;padding:14px 38px}
+#rot{display:none;position:fixed;inset:0;z-index:20;background:#101418;align-items:center;justify-content:center;text-align:center;font-size:20px;padding:30px}
+@media (orientation:portrait){#rot{display:flex}}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="bar">
+    <div id="leds"><div class="led"></div><div class="led"></div><div class="led"></div><div class="led"></div></div>
+    <div id="status" class="wait">Starting...</div>
+    <button id="fs" type="button">Fullscreen</button>
+  </div>
+  <div id="left"><div id="dpad" data-dpad="1">
+    <div class="arm h" data-arm="h"></div><div class="arm v" data-arm="v"></div>
+    <i class="ar u"></i><i class="ar d"></i><i class="ar l"></i><i class="ar r"></i>
+  </div></div>
+  <div id="mid">
+    <div id="small">
+      <div class="btn sm" data-btn="minus">&minus;</div>
+      <div class="btn" id="home" data-btn="home">H</div>
+      <div class="btn sm" data-btn="plus">+</div>
+    </div>
+    <div class="btn" id="abtn" data-btn="a">A</div>
+    <div class="btn" id="bbtn" data-btn="b">B</div>
+  </div>
+  <div id="right">
+    <div class="btn" data-btn="one">1</div>
+    <div class="btn" data-btn="two">2</div>
+  </div>
+</div>
+<div id="over">
+  <h1>Wii Remote</h1>
+  <p id="overmsg">Hold the phone sideways like a Wii Remote, D-pad on the left.</p>
+  <button id="go" type="button">Start</button>
+  <p id="motionnote"></p>
+</div>
+<div id="rot">Turn your phone sideways (landscape).</div>
+<script>
+"use strict";
+/* ---------- pure logic (no DOM; unit tested under node) ---------- */
+var BTN = {left:0,right:1,up:2,down:3,one:4,two:5,a:6,b:7,plus:8,minus:9,home:10};
+var G = 9.80665;
+
+// Phone portrait device axes (x right, y up the screen top, z out of the screen) -> sideways hold
+// screen axes (x right, y up, z out). angle = screen.orientation.angle (0/90/180/270).
+// iOS reports accelerationIncludingGravity with the opposite sign to Android; flip it (ios=true).
+function mapAccel(angle, ios, dx, dy, dz) {
+  if (ios) { dx = -dx; dy = -dy; dz = -dz; }
+  switch (((angle % 360) + 360) % 360) {
+    case 90:  return [dy, -dx, dz];
+    case 270: return [-dy, dx, dz];
+    case 180: return [-dx, -dy, dz];
+    default:  return [dx, dy, dz];
+  }
+}
+// rotationRate alpha(about z), beta(about x), gamma(about y), deg/s -> [about screen x, about screen y, about screen z]
+function mapGyro(angle, a, b, g) {
+  switch (((angle % 360) + 360) % 360) {
+    case 90:  return [g, -b, a];
+    case 270: return [-g, b, a];
+    case 180: return [-b, -g, a];
+    default:  return [b, g, a];
+  }
+}
+// D-pad: touch offset from centre (px) and radius -> bitmask of left/right/up/down (diagonals set two bits)
+function dpadBits(ox, oy, r) {
+  var d = Math.sqrt(ox * ox + oy * oy);
+  if (d < r * 0.14 || d > r * 1.25) return 0;
+  var m = 0, t = d * 0.38; // axis counts when its component exceeds ~38% of the distance
+  if (ox < -t) m |= 1 << BTN.left;
+  if (ox > t) m |= 1 << BTN.right;
+  if (oy < -t) m |= 1 << BTN.up;     // oy grows downward on screen
+  if (oy > t) m |= 1 << BTN.down;
+  return m;
+}
+function makeShake() {
+  var prev = null, last = -1e9;
+  return function (now, a) {
+    var fire = false;
+    if (prev) {
+      var dx = a[0] - prev[0], dy = a[1] - prev[1], dz = a[2] - prev[2];
+      if (Math.sqrt(dx * dx + dy * dy + dz * dz) > 22 && now - last > 350) { last = now; fire = true; }
+    }
+    prev = a;
+    return fire;
+  };
+}
+function r2(v) { return Math.round(v * 100) / 100; }
+function buildState(seq, buttons, acc, gyro) {
+  return JSON.stringify({type: "state", seq: seq, buttons: buttons,
+    accel: [r2(acc[0]), r2(acc[1]), r2(acc[2])], gyro: [r2(gyro[0]), r2(gyro[1]), r2(gyro[2])]});
+}
+function wsUrl(proto, host, token, session) {
+  var q = [];
+  if (token) q.push("t=" + encodeURIComponent(token));
+  if (session) q.push("s=" + encodeURIComponent(session));
+  return (proto === "https:" ? "wss://" : "ws://") + host + "/ws" + (q.length ? "?" + q.join("&") : "");
+}
+if (typeof module !== "undefined") module.exports = {BTN: BTN, mapAccel: mapAccel, mapGyro: mapGyro, dpadBits: dpadBits, makeShake: makeShake, buildState: buildState, wsUrl: wsUrl};
+else if (typeof globalThis !== "undefined") globalThis.__nrTest = {BTN: BTN, mapAccel: mapAccel, mapGyro: mapGyro, dpadBits: dpadBits, makeShake: makeShake, buildState: buildState, wsUrl: wsUrl};
+
+/* ---------- page ---------- */
+if (typeof document !== "undefined") (function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var statusEl = $("status"), leds = document.querySelectorAll(".led");
+  var PCOL = ["#4aa8ff", "#ff5d5d", "#5fdc7a", "#ffd23f"];
+  var qs = new URLSearchParams(location.search);
+  var token = qs.get("t") || "";
+  var SKEY = "wiiremote.session";
+  var session = "";
+  try { session = localStorage.getItem(SKEY) || ""; } catch (e) {}
+  var ios = typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function";
+  if (qs.get("inv") === "1") ios = true; else if (qs.get("inv") === "0") ios = false;
+  var secure = window.isSecureContext !== false;
+  var hasMotion = typeof window.DeviceMotionEvent !== "undefined" && secure;
+
+  var player = 0, seq = 0, buttons = 0, accel = [0, 0, G], gyro = [0, 0, 0];
+  var ws = null, wsOpen = false, retry = 0, retryTimer = 0, fatal = false, started = false, hadHello = false;
+  var lastSend = 0, lastSent = "", dirty = true, gotMotion = false, rumbleTimer = 0;
+  var shake = makeShake();
+
+  function setStatus(txt, cls) { statusEl.textContent = txt; statusEl.className = cls || ""; }
+  function setPlayer(n) {
+    player = n | 0;
+    var c = PCOL[(player - 1 + 4) % 4] || PCOL[0];
+    document.documentElement.style.setProperty("--pc", c);
+    for (var i = 0; i < leds.length; i++) leds[i].classList.toggle("on", player > 0 && i === player - 1);
+  }
+  function vib(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) {} }
+  function angle() {
+    if (screen.orientation && typeof screen.orientation.angle === "number") return screen.orientation.angle;
+    if (typeof window.orientation === "number") return (window.orientation + 360) % 360;
+    return 90;
+  }
+
+  /* ----- connection ----- */
+  function connect() {
+    clearTimeout(retryTimer);
+    if (ws) { try { ws.onclose = ws.onerror = ws.onmessage = ws.onopen = null; ws.close(); } catch (e) {} ws = null; }
+    if (!token && !session) { fatal = true; setStatus("Scan the QR code shown on the TV", "bad"); return; }
+    // first connect: token (+ stored session so the old slot can be resumed); reconnect: session only
+    var url = wsUrl(location.protocol, location.host, hadHello ? "" : token, session);
+    setStatus(retry ? "Reconnecting..." : "Connecting...", "wait");
+    var sock;
+    try { sock = new WebSocket(url); } catch (e) { scheduleRetry(); return; }
+    ws = sock;
+    sock.onopen = function () { wsOpen = true; dirty = true; };
+    sock.onmessage = function (ev) {
+      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.type === "hello") {
+        hadHello = true; retry = 0; seq = 0;
+        if (m.session) { session = m.session; try { localStorage.setItem(SKEY, session); } catch (e) {} }
+        setPlayer(m.player);
+        setStatus("Connected: Player " + m.player, "ok");
+        try { history.replaceState(null, "", location.pathname); } catch (e) {} // token is single use
+        dirty = true; send(true);
+      } else if (m.type === "player") {
+        setPlayer(m.player); setStatus("Connected: Player " + m.player, "ok");
+      } else if (m.type === "rumble") {
+        rumble(!!m.on);
+      } else if (m.type === "error") {
+        fatal = !hadHello || retry > 4;
+        setStatus("TV says: " + (m.reason || "error") + (fatal ? " (rescan the QR code)" : ""), "bad");
+        if (fatal) { session = ""; try { localStorage.removeItem(SKEY); } catch (e) {} }
+      }
+    };
+    sock.onclose = function () {
+      if (ws !== sock) return;
+      wsOpen = false; ws = null; rumble(false);
+      if (fatal) return;
+      scheduleRetry();
+    };
+    sock.onerror = function () {};
+  }
+  function scheduleRetry() {
+    retry++;
+    if (!hadHello && retry > 6) { fatal = true; setStatus("Cannot reach the TV. Same Wi-Fi? Rescan the QR code.", "bad"); return; }
+    setStatus("Reconnecting...", "wait");
+    retryTimer = setTimeout(connect, Math.min(300 * retry, 2000));
+  }
+  function rumble(on) {
+    clearInterval(rumbleTimer);
+    if (!on) { vib(0); return; }
+    vib(900); rumbleTimer = setInterval(function () { vib(900); }, 850);
+  }
+  function send(force) {
+    if (!wsOpen || !ws || ws.readyState !== 1 || !hadHello) return;
+    var now = performance.now();
+    if (!force && !dirty && now - lastSend < 80) return;
+    if (!force && now - lastSend < 25) return;
+    if (ws.bufferedAmount > 16384) return;
+    seq++;
+    ws.send(buildState(seq, buttons, accel, gyro));
+    lastSend = now; dirty = false;
+  }
+
+  /* ----- touch ----- */
+  var dpad = $("dpad"), arms = dpad.querySelectorAll(".arm"), pads = document.querySelectorAll("[data-btn]");
+  function readTouches(e) {
+    var m = 0, t = e.touches, i, j, el, name;
+    var on = {};
+    var r = dpad.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, rad = r.width / 2;
+    for (i = 0; i < t.length; i++) {
+      var x = t[i].clientX, y = t[i].clientY;
+      var db = dpadBits(x - cx, y - cy, rad);
+      if (db) { m |= db; continue; }
+      el = document.elementFromPoint(x, y);
+      while (el && !(el.dataset && el.dataset.btn)) el = el.parentElement;
+      if (el) { name = el.dataset.btn; m |= 1 << BTN[name]; on[name] = 1; }
+    }
+    if (m !== buttons) {
+      if (m & ~buttons) vib(8);
+      buttons = m; dirty = true;
+      for (j = 0; j < pads.length; j++) pads[j].classList.toggle("on", !!(m & (1 << BTN[pads[j].dataset.btn])));
+      var horiz = m & ((1 << BTN.left) | (1 << BTN.right)), vert = m & ((1 << BTN.up) | (1 << BTN.down));
+      arms[0].classList.toggle("on", !!horiz); arms[1].classList.toggle("on", !!vert);
+      send(true);
+    }
+  }
+  function onTouch(e) {
+    if (e.target && e.target.id === "fs") return;
+    if (e.target && e.target.id === "go") return;
+    e.preventDefault();
+    if (started) readTouches(e);
+  }
+  ["touchstart", "touchmove", "touchend", "touchcancel"].forEach(function (n) {
+    document.addEventListener(n, onTouch, {passive: false});
+  });
+  ["gesturestart", "gesturechange", "contextmenu", "selectstart", "dblclick"].forEach(function (n) {
+    document.addEventListener(n, function (e) { e.preventDefault(); });
+  });
+  window.addEventListener("blur", function () { buttons = 0; dirty = true; });
+
+  /* ----- motion ----- */
+  function onMotion(e) {
+    var a = e.accelerationIncludingGravity;
+    if (a && a.x != null) {
+      gotMotion = true;
+      accel = mapAccel(angle(), ios, a.x, a.y, a.z);
+      if (shake(performance.now(), accel) && wsOpen && hadHello) {
+        try { ws.send('{"type":"shake"}'); } catch (x) {}
+      }
+    }
+    var r = e.rotationRate;
+    if (r && r.alpha != null) gyro = mapGyro(angle(), r.alpha || 0, r.beta || 0, r.gamma || 0);
+    dirty = true;
+  }
+  function startMotion() {
+    if (!hasMotion) return Promise.resolve("Motion is off: this page is not https, so buttons only.");
+    var ask = ios ? DeviceMotionEvent.requestPermission() : Promise.resolve("granted");
+    return ask.then(function (res) {
+      if (res !== "granted") return "Motion was denied. Buttons still work (reload to ask again).";
+      window.addEventListener("devicemotion", onMotion);
+      setTimeout(function () {
+        if (!gotMotion) $("motionnote").textContent = "No motion sensor data received; buttons only.";
+      }, 1500);
+      return "";
+    }, function () { return "Motion permission failed. Buttons still work."; });
+  }
+
+  /* ----- wake lock / fullscreen ----- */
+  var wl = null;
+  function wake() {
+    try {
+      if (navigator.wakeLock && document.visibilityState === "visible") {
+        navigator.wakeLock.request("screen").then(function (l) { wl = l; l.addEventListener("release", function () { wl = null; }); }, function () {});
+      }
+    } catch (e) {}
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") { wake(); if (started && !wsOpen && !fatal) { retry = 0; connect(); } }
+  });
+  var fsBtn = $("fs"), de = document.documentElement;
+  var reqFs = de.requestFullscreen || de.webkitRequestFullscreen;
+  if (!reqFs) fsBtn.classList.add("hide");
+  fsBtn.addEventListener("click", function () {
+    var inFs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (inFs) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    var p = reqFs.call(de);
+    var lock = function () { try { screen.orientation.lock("landscape").catch(function () {}); } catch (e) {} };
+    if (p && p.then) p.then(lock, function () {}); else lock();
+  });
+
+  /* ----- start ----- */
+  setPlayer(0);
+  if (!hasMotion) $("motionnote").textContent = secure ? "This browser has no motion sensors: buttons only." : "Not https: motion is off, buttons only.";
+  $("go").addEventListener("click", function () {
+    started = true;
+    $("go").disabled = true;
+    wake();
+    startMotion().then(function (msg) {
+      if (msg) $("motionnote").textContent = msg;
+      $("over").classList.add("hide");
+      vib(15);
+      retry = 0; fatal = false; connect();
+    });
+  });
+  if (!token && !session) { $("overmsg").textContent = "Scan the QR code shown on the TV to pair this phone."; $("go").classList.add("hide"); setStatus("Not paired", "bad"); }
+
+  setInterval(function () { if (started) send(false); }, 20);
+  window.addEventListener("orientationchange", function () { dirty = true; });
+})();
+</script>
+</body>
+</html>
