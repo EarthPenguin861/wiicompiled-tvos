@@ -590,7 +590,9 @@ void UpdateTilt(Slot& slot, const PhoneState& state, uint64_t nowMs) {
     float error = gravityTilt - predicted;
     if (error > 180.0f) error -= 360.0f;
     if (error < -180.0f) error += 360.0f;
-    slot.tilt = predicted + (1.0f - k) * error;
+    // Keep it within one turn: a phone rolled right round must not stay a full circle off, which
+    // the game would read as the wheel held at full lock.
+    slot.tilt = std::remainder(predicted + (1.0f - k) * error, 360.0f);
 }
 
 bool SameSecret(const std::string& a, const std::string& b) {

@@ -105,6 +105,9 @@ void WritePadStatus(uint32_t base, const PADStatus& status) {
 static void ApplyPhones(PADStatus* statuses) {
     using namespace PhoneRemote;
     Hub& hub = Hub::Instance();
+    if (!hub.EverOpened()) {
+        return; // no phone can be paired before "Pair phone" was opened
+    }
     const uint64_t now = NowMs();
     const int stage = SiriRemote::RaceStageNow();
     const bool racing = stage >= 1 && stage <= 2;

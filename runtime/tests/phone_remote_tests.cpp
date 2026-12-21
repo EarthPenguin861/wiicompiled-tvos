@@ -278,6 +278,18 @@ static void TestHub() {
     assert(hub.Read(2, t, in) && in.tiltDegrees < -25.0f);
     t += 20;
     hub.OnMessage(e.player, e.connection, s3.data(), s3.size(), t);
+    // Rolled one and a half times right round and then held level, the wheel is straight again.
+    for (int i = 0; i <= 54; ++i) {
+        const float rad = (-30.0f + 10.0f * i) / 57.29578f;
+        const std::string roll = StateJson(0, -9.81f * std::sin(rad), 9.81f * std::cos(rad), 0.0f, -500.0f);
+        t += 20;
+        assert(hub.OnMessage(e.player, e.connection, roll.data(), roll.size(), t));
+    }
+    for (int i = 0; i < 150; ++i) {
+        t += 20;
+        hub.OnMessage(e.player, e.connection, s3level.data(), s3level.size(), t);
+    }
+    assert(hub.Read(2, t, in) && std::fabs(in.tiltDegrees) < 2.0f);
     }
     // Token lifetime: expires two minutes after the last use, a fresh one is made on demand.
     const std::string t2 = hub.Token(later + 1);
