@@ -1,6 +1,7 @@
 #include "gx_internal.h"
 #include "gx_stream_common.h"
 #include "gx_cp_decode.h"
+#include "gx_dl_fast.h"
 #include "gx_vtx_mirror.h"
 #include "isa/big_endian.h"
 #include "perf_stats.h"
@@ -366,8 +367,8 @@ struct HleGxVertexStateSnapshot {
 
 constexpr uint32_t kAllVtxAttrFmtRows = 0xFFu;
 
-static HleGxVertexStateSnapshot CaptureGxVertexState() {
-    HleGxVertexStateSnapshot snapshot;
+// The captures fill the caller's snapshot: it is ~3 KB, and most lists need only a few rows of it.
+static void CaptureGxVertexState(HleGxVertexStateSnapshot& snapshot) {
     std::memcpy(snapshot.vtxDesc, g_hleGxState.vtxDesc, sizeof(snapshot.vtxDesc));
     std::memcpy(snapshot.vtxAttrFmt, g_hleGxState.vtxAttrFmt, sizeof(snapshot.vtxAttrFmt));
     std::memcpy(snapshot.vtxArray, g_hleGxState.vtxArray, sizeof(snapshot.vtxArray));
@@ -378,7 +379,6 @@ static HleGxVertexStateSnapshot CaptureGxVertexState() {
     snapshot.hasVtxDesc = true;
     snapshot.hasVtxArray = true;
     snapshot.hasCurrentVtxFmt = true;
-    return snapshot;
 }
 
 static void RestoreGxVertexState(const HleGxVertexStateSnapshot& snapshot) {
@@ -435,8 +435,8 @@ struct DlCpWrite {
 };
 
 
-static HleGxVertexStateSnapshot CaptureGxVertexStateForCpWrites(const std::vector<DlCpWrite>& writes) {
-    HleGxVertexStateSnapshot snapshot;
+static void CaptureGxVertexStateForCpWrites(const std::vector<DlCpWrite>& writes,
+                                            HleGxVertexStateSnapshot& snapshot) {
     snapshot.vtxAttrFmtRows = 0;
     snapshot.hasVtxDesc = false;
     snapshot.hasVtxArray = false;
@@ -470,7 +470,6 @@ static HleGxVertexStateSnapshot CaptureGxVertexStateForCpWrites(const std::vecto
     }
     snapshot.vtxLayoutHash = g_hleGxState.vtxLayoutHash;
     snapshot.vtxLayoutHashDirty = g_hleGxState.vtxLayoutHashDirty;
-    return snapshot;
 }
 
 struct DlScanCacheEntry {
@@ -528,7 +527,18 @@ static bool DlScanFrontCacheEnabled() {
     return enabled;
 }
 
+// MKW_GX_DL_REGISTER_ONLY=0 turns the register-only shortcut off, to compare within one build.
+static bool DlRegisterOnlyEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("MKW_GX_DL_REGISTER_ONLY");
+        return value == nullptr || std::strcmp(value, "0") != 0;
+    }();
+    return enabled;
+}
+
 struct DlScanCacheState {
+    GxDlFast::RegisterOnlyLists registerOnly{};
+    const bool useRegisterOnly = DlRegisterOnlyEnabled();
     std::unordered_map<uint64_t, DlScanCacheRecord> entries{};
     size_t storedCommandBytes = 0;
     std::array<DlScanFrontEntry, kDlScanFrontEntries> front{};
@@ -566,22 +576,7 @@ static uint64_t HashScanLayoutState() {
     if (!g_hleGxState.vtxLayoutHashDirty) {
         return g_hleGxState.vtxLayoutHash;
     }
-    uint64_t hash = 1469598103934665603ull;
-    auto mix = [&hash](uint32_t value) {
-        hash ^= static_cast<uint64_t>(value);
-        hash *= 1099511628211ull;
-    };
-    for (int attr = 0; attr < 26; ++attr) {
-        mix(static_cast<uint32_t>(g_hleGxState.vtxDesc[attr]));
-    }
-    for (int fmt = 0; fmt < 8; ++fmt) {
-        for (int attr = 0; attr < 26; ++attr) {
-            const auto& f = g_hleGxState.vtxAttrFmt[fmt][attr];
-            mix(static_cast<uint32_t>(f.cnt));
-            mix(static_cast<uint32_t>(f.type));
-            mix(static_cast<uint32_t>(f.frac));
-        }
-    }
+    const uint64_t hash = GxDlFast::LayoutHash(g_hleGxState.vtxDesc, g_hleGxState.vtxAttrFmt);
     g_hleGxState.vtxLayoutHash = hash;
     g_hleGxState.vtxLayoutHashDirty = false;
     return g_hleGxState.vtxLayoutHash;
@@ -608,10 +603,11 @@ struct DlScanCacheProbe {
     uint64_t writeGeneration = kDlWriteGenerationUntracked;
 };
 
+// `writeGeneration` is the list's, sampled before any of its bytes were read.
 static DlScanCacheProbe ProbeDlScanCache(const uint8_t* list, uint32_t listAddr, uint32_t nbytes,
-                                         uint64_t layoutHash) {
+                                         uint64_t layoutHash, uint64_t writeGeneration) {
     DlScanCacheProbe probe{};
-    probe.writeGeneration = GxGuestWrite::GenerationForRange(listAddr, nbytes);
+    probe.writeGeneration = writeGeneration;
 
     auto& s_cache = DlScanCache();
     const uint64_t key = DlScanCacheKey(listAddr, nbytes, layoutHash);
@@ -936,7 +932,8 @@ struct DlInterpretVisitor {
     bool OnDraw(const uint8_t*, uint8_t opcode, GXVtxFmt vtxfmt, uint16_t vtxCount,
                 const uint8_t* vertices, uint32_t& payloadBytes) {
         EnsureAuroraFrameActive();
-        const HleGxVertexStateSnapshot drawGuestState = CaptureGxVertexState();
+        HleGxVertexStateSnapshot drawGuestState;
+        CaptureGxVertexState(drawGuestState);
         ApplyAuroraVtxStateForDlBegin(vtxfmt);
         GXBegin(OpcodeToGXPrimitive(opcode), vtxfmt, vtxCount);
         GXMarkFrameWork();
@@ -1388,13 +1385,34 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         const uint8_t* list = static_cast<const uint8_t*>(GuestToHostPtr(listAddr, nbytes));
         if (!list) return;
 
+        // The republish is required even for register-only lists (verified by
+        // experiment: dropping it corrupts in-race geometry decode). It is
+        // instead memoized inside SyncAppliedVtxStateFromHleReal, so a run of
+        // register-only lists between draws pays for at most one mirror copy.
+        const auto submitRegisterOnly = [&] {
+            EnsureAuroraFrameActive();
+            GXMarkFrameWork();
+            GXCallDisplayList(list, nbytes);
+            SyncAppliedVtxStateFromHleReal();
+        };
+
         const bool allowScanCache = nbytes <= kDlScanCacheMaxEntryBytes;
+        const uint64_t writeGeneration =
+            allowScanCache ? GxGuestWrite::GenerationForRange(listAddr, nbytes) : kDlWriteGenerationUntracked;
+        auto& scanCache = DlScanCache();
+        const bool useRegisterOnly = allowScanCache && scanCache.useRegisterOnly;
+        if (useRegisterOnly &&
+            scanCache.registerOnly.Matches(listAddr, nbytes, writeGeneration, kDlWriteGenerationUntracked,
+                                           [&] { return !DisplayListMayContainDraw(list, nbytes); })) {
+            submitRegisterOnly();
+            return;
+        }
         const uint64_t scanLayoutHash = allowScanCache ? HashScanLayoutState() : 0;
         // The digest is computed lazily inside the probe: an entry whose covering
         // write-tracking granules have not moved since it was stored keeps its
         // recorded digest and skips the XXH3 pass over the whole list entirely.
         const DlScanCacheProbe probe =
-            allowScanCache ? ProbeDlScanCache(list, listAddr, nbytes, scanLayoutHash)
+            allowScanCache ? ProbeDlScanCache(list, listAddr, nbytes, scanLayoutHash, writeGeneration)
                            : DlScanCacheProbe{};
         const DlScanCacheRecord* cached = probe.record;
 
@@ -1403,14 +1421,10 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         const bool mayContainDraw =
             (cached != nullptr) ? cached->mayContainDraw : DisplayListMayContainDraw(list, nbytes);
         if (!mayContainDraw) {
-            EnsureAuroraFrameActive();
-            GXMarkFrameWork();
-            GXCallDisplayList(list, nbytes);
-            // The republish is required even for register-only lists (verified by
-            // experiment: dropping it corrupts in-race geometry decode). It is
-            // instead memoized inside SyncAppliedVtxStateFromHleReal, so a run of
-            // register-only lists between draws pays for at most one mirror copy.
-            SyncAppliedVtxStateFromHleReal();
+            if (useRegisterOnly) {
+                scanCache.registerOnly.Remember(listAddr, nbytes, writeGeneration);
+            }
+            submitRegisterOnly();
             return;
         }
         std::array<uint32_t, GX_VA_MAX_ATTR> maxIdx{}; std::array<bool, GX_VA_MAX_ATTR> sawIdx{};
@@ -1448,7 +1462,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
             // embedded in the list. Replaying the recorded writes in stream order
             // lands g_hleGxState exactly where the uncached path would have left it.
             if (dlHasCpWrites) {
-                stateBeforeScan = CaptureGxVertexStateForCpWrites(cached->cpWrites);
+                CaptureGxVertexStateForCpWrites(cached->cpWrites, stateBeforeScan);
                 haveStateBeforeScan = true;
             }
             for (const auto& write : cached->cpWrites) {
@@ -1467,7 +1481,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
             std::vector<DlCpWrite> cpWrites{};
             // The scan discovers the list's CP writes as it walks, so this path
             // cannot narrow the snapshot the way the cached one does.
-            stateBeforeScan = CaptureGxVertexState();
+            CaptureGxVertexState(stateBeforeScan);
             haveStateBeforeScan = true;
             scanOk = ScanDisplayListMaxIndices(list, nbytes, maxIdx, sawIdx, maxXfIdx, maxXfBytes, sawXfIdx,
                                                &dlVtxFmt, &dlVtxFmtMixed, &dlHasNestedDl,

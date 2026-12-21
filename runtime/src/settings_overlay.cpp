@@ -8,6 +8,7 @@
 #include "motion_trick.h"
 #include "game_graphics_options.h"
 #include "music_attenuation.h"
+#include "remote_store.h"
 #include "race_half_rate.h"
 #include "render_toggles.h"
 #include "runtime_config.h"
@@ -17,6 +18,9 @@
 #include "platform/host_device.h"
 #if MKW_HOST_TVOS
 #include "platform/siri_remote.h"
+#include "phone_remote.h"
+#include "platform/phone_server.h"
+#include "qr_code.h"
 #endif
 
 #include <imgui.h>
@@ -35,13 +39,17 @@
 #include <atomic>
 #include <cctype>
 #include <charconv>
+#include <deque>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <iostream>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 #include <string_view>
 #include <utility>
 
@@ -1423,6 +1431,316 @@ void DrawGraphicsSettings() {
     ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
 }
 
+// ---------------------------------------------------------------------------------------------
+// Mods: the game server on the local network keeps the mods (uploaded from a phone or computer
+// through a temporary page it opens on request) and merges the enabled ones into the disc at
+// start-up. This menu only shows the server's list and sends changes; it never blocks the frame.
+
+struct ModOptionRow {
+    int index = 0;
+    int choice = 0; // 0 = off
+    std::string name;
+    std::vector<std::string> choices;
+};
+
+struct ModRow {
+    std::string id;
+    bool enabled = false;
+    int files = 0;
+    std::string kind;
+    std::string name;
+    std::string warnings;
+    std::vector<ModOptionRow> options;
+};
+
+struct ModsView {
+    bool loaded = false;
+    std::string revision; // of the mod manifest the server would give a game starting now
+    std::string error;
+    std::string uploadUrl;
+    int uploadSecondsLeft = 0;
+    std::chrono::steady_clock::time_point receivedAt;
+    std::vector<ModRow> mods;
+};
+
+std::mutex g_modsMutex;
+ModsView g_modsView;
+// A request is running (guarded by g_modsMutex, read without it only for display).
+std::atomic<bool> g_modsBusy{false};
+// A change (not a refresh) is on its way: the controls are greyed out until the reply.
+std::atomic<bool> g_modsChanging{false};
+// Changes asked for while another request was running, sent in order (g_modsMutex).
+std::deque<std::string> g_modsQueuedChanges;
+std::chrono::steady_clock::time_point g_modsLastRefresh;
+
+std::vector<std::string> SplitText(const std::string& text, char separator) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (;;) {
+        const size_t end = text.find(separator, start);
+        parts.push_back(text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+        if (end == std::string::npos) return parts;
+        start = end + 1;
+    }
+}
+
+int ParseInt(const std::string& text) {
+    int value = 0;
+    std::from_chars(text.data(), text.data() + text.size(), value);
+    return value;
+}
+
+// The server's listing: tab-separated records, see mods.tv_listing on the server.
+void ParseModsListing(const std::string& text, ModsView& view) {
+    view.mods.clear();
+    view.uploadUrl.clear();
+    view.uploadSecondsLeft = 0;
+    for (const std::string& line : SplitText(text, '\n')) {
+        const std::vector<std::string> f = SplitText(line, '\t');
+        if (f[0] == "rev" && f.size() >= 2) {
+            view.revision = f[1];
+        } else if (f[0] == "upload" && f.size() >= 3) {
+            view.uploadUrl = f[1];
+            view.uploadSecondsLeft = ParseInt(f[2]);
+        } else if (f[0] == "mod" && f.size() >= 7) {
+            ModRow mod;
+            mod.id = f[1];
+            mod.enabled = f[2] == "1";
+            mod.files = ParseInt(f[3]);
+            mod.kind = f[4];
+            mod.name = f[5];
+            mod.warnings = f[6];
+            view.mods.push_back(std::move(mod));
+        } else if (f[0] == "opt" && f.size() >= 6 && !view.mods.empty() && view.mods.back().id == f[1]) {
+            ModOptionRow option;
+            option.index = ParseInt(f[2]);
+            option.choice = ParseInt(f[3]);
+            option.name = f[4];
+            option.choices = SplitText(f[5], '|');
+            view.mods.back().options.push_back(std::move(option));
+        }
+    }
+}
+
+// Sends one request on a background thread; the reply (every request returns the full list)
+// replaces the menu's view. Only one runs at a time: a change asked for during a refresh waits
+// for it (the newest change wins), a refresh during anything else is simply skipped. Called on
+// the render thread only.
+void SendModsRequest(const char* method, std::string what) {
+    const bool change = std::string_view(method) == "POST";
+    {
+        std::lock_guard lock(g_modsMutex);
+        if (g_modsBusy) {
+            if (change) {
+                g_modsQueuedChanges.push_back(std::move(what));
+                g_modsChanging = true;
+            }
+            return;
+        }
+        g_modsBusy = true;
+        g_modsChanging = change;
+    }
+    g_modsLastRefresh = std::chrono::steady_clock::now();
+    std::thread([method, what = std::move(what)] {
+        std::string reply;
+        std::string error;
+        bool ok = RemoteStore::ModsRequest(method, what, reply, error);
+        for (;;) {
+            std::string next;
+            {
+                std::lock_guard lock(g_modsMutex);
+                if (ok) {
+                    ParseModsListing(reply, g_modsView);
+                    g_modsView.error.clear();
+                    g_modsView.loaded = true;
+                    g_modsView.receivedAt = std::chrono::steady_clock::now();
+                } else {
+                    g_modsView.error = error;
+                }
+                if (g_modsQueuedChanges.empty()) {
+                    // Released under the lock, so a change asked for from now on starts its own.
+                    g_modsChanging = false;
+                    g_modsBusy = false;
+                    return;
+                }
+                next = std::move(g_modsQueuedChanges.front());
+                g_modsQueuedChanges.pop_front();
+            }
+            g_modsChanging = true;
+            reply.clear();
+            error.clear();
+            ok = RemoteStore::ModsRequest("POST", next, reply, error);
+        }
+    }).detach();
+}
+
+
+#if MKW_HOST_TVOS
+// "Pair phone": a QR code that opens the controller page served by phone_server_tvos.cpp (a phone
+// becomes a Wii Wheel-style controller on the next free GameCube port, see ApplyPhones in pad.cpp),
+// the same address in text, and the phones that are connected. Opening the menu makes a new code;
+// a paired phone keeps working with the menu closed.
+bool g_phonePairingOpen = false;
+
+void DrawPhonePairingMenu() {
+    static QrCode::Code qr;
+    static std::string qrText;
+    static std::string address;
+    static uint64_t addressAtMs = 0;
+    PhoneRemote::Hub& hub = PhoneRemote::Hub::Instance();
+    const uint64_t now = PhoneRemote::NowMs();
+    if (addressAtMs == 0 || now - addressAtMs > 2000) { // the network can change under us
+        address = PhoneServer::LocalAddress();
+        addressAtMs = now;
+    }
+    const std::string url = address.empty() ? std::string() : PhoneServer::PairingUrl(hub.Token(now));
+    if (url != qrText) {
+        qrText = url;
+        qr = {};
+        if (!url.empty() && !QrCode::Encode(url, qr)) qr = {};
+    }
+    if (qr.size > 0) {
+        // Dark modules on a white square with the four-module quiet zone scanners need.
+        const int quiet = 4, total = qr.size + 2 * quiet;
+        const float cell = std::max(3.0f, std::floor(ImGui::GetIO().DisplaySize.y * 0.40f / static_cast<float>(total)));
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(origin, {origin.x + cell * total, origin.y + cell * total}, IM_COL32(255, 255, 255, 255));
+        for (int y = 0; y < qr.size; ++y) {
+            for (int x = 0; x < qr.size; ++x) {
+                if (!qr.Dark(x, y)) continue;
+                const float px = origin.x + cell * (x + quiet), py = origin.y + cell * (y + quiet);
+                draw->AddRectFilled({px, py}, {px + cell, py + cell}, IM_COL32(0, 0, 0, 255));
+            }
+        }
+        ImGui::Dummy({cell * total, cell * total});
+        ImGui::TextUnformatted("Scan this with your phone's camera.");
+        ImGui::TextDisabled("%s", url.c_str());
+        if (PhoneServer::TlsAvailable()) {
+            ImGui::TextDisabled("The phone warns about the certificate (the TV made it itself):");
+            ImGui::TextDisabled("choose Advanced / Show Details, then continue.");
+        }
+        ImGui::TextDisabled("Hold the phone sideways like a Wii Wheel: tilt steers, 2 accelerates,");
+        ImGui::TextDisabled("1 brakes, B drifts, up/down uses the item, shake does a trick, + pauses.");
+    } else if (address.empty()) {
+        ImGui::TextUnformatted("The Apple TV has no network address.");
+        ImGui::TextDisabled("Connect it to Wi-Fi or Ethernet, then open this again.");
+    } else {
+        ImGui::TextUnformatted("Starting the phone server...");
+    }
+    ImGui::Separator();
+    const auto phones = hub.Phones(now);
+    if (phones.empty()) ImGui::TextDisabled("No phone yet");
+    for (const auto& phone : phones) {
+        ImGui::TextColored(phone.connected ? ImVec4(.5f, 1, .5f, 1) : ImVec4(.7f, .7f, .7f, 1), "Player %d  %s",
+                           phone.player, phone.connected ? "connected" : "reconnecting...");
+    }
+}
+#endif
+
+void DrawModsMenu() {
+    PushMenuTextWrap();
+    const auto now = std::chrono::steady_clock::now();
+    ModsView view;
+    {
+        std::lock_guard lock(g_modsMutex);
+        view = g_modsView;
+    }
+    const bool busy = g_modsBusy.load();
+    // Fresh list whenever the menu opens, and every few seconds while the upload page is open so
+    // new uploads appear on their own.
+    if (!busy && (ImGui::IsWindowAppearing() ||
+                  (!view.uploadUrl.empty() && now - g_modsLastRefresh > std::chrono::seconds(4)))) {
+        SendModsRequest("GET", "mods");
+    }
+
+    ImGui::BeginDisabled(g_modsChanging.load());
+    if (!view.loaded) {
+        ImGui::TextUnformatted(view.error.empty() ? "Loading mods from the game server..." : "");
+    }
+    if (!view.error.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), "%s", view.error.c_str());
+    }
+
+    if (view.loaded) {
+        if (view.uploadUrl.empty()) {
+            if (ImGui::Button("Add mods from a phone or computer")) {
+                SendModsRequest("POST", "upload-server?on=1");
+            }
+            ImGui::TextDisabled("Opens an upload page on the game server for 15 minutes.");
+        } else {
+            const int secondsLeft = std::max(0, view.uploadSecondsLeft - static_cast<int>(
+                std::chrono::duration_cast<std::chrono::seconds>(now - view.receivedAt).count()));
+            ImGui::TextUnformatted("On a phone or computer on the same Wi-Fi, open:");
+            ImGui::SetWindowFontScale(1.6f);
+            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "%s", view.uploadUrl.c_str());
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::TextDisabled("Upload .zip, .rar or .7z mods (Riivolution packs or game files). "
+                                "They are kept on the game server. Page closes in %d:%02d.",
+                                secondsLeft / 60, secondsLeft % 60);
+            if (ImGui::Button("Close upload page")) {
+                SendModsRequest("POST", "upload-server?on=0");
+            }
+        }
+        ImGui::Separator();
+
+        if (view.mods.empty()) {
+            ImGui::TextDisabled("No mods yet.");
+        }
+        for (const ModRow& mod : view.mods) {
+            ImGui::PushID(mod.id.c_str());
+            bool enabled = mod.enabled;
+            if (ImGui::Checkbox(mod.name.c_str(), &enabled)) {
+                SendModsRequest("POST", "mods?id=" + mod.id + "&enabled=" + (enabled ? "1" : "0"));
+            }
+            ImGui::Indent();
+            ImGui::TextDisabled("%s, %d file%s%s", mod.kind.c_str(), mod.files, mod.files == 1 ? "" : "s",
+                                mod.files == 0 ? " - nothing in it matches this game" : "");
+            if (!mod.warnings.empty()) {
+                ImGui::TextDisabled("Note: %s", mod.warnings.c_str());
+            }
+            ImGui::BeginDisabled(!mod.enabled);
+            for (const ModOptionRow& option : mod.options) {
+                ImGui::PushID(option.index);
+                const char* current = option.choice > 0 && option.choice <= static_cast<int>(option.choices.size())
+                    ? option.choices[option.choice - 1].c_str()
+                    : "Off";
+                ImGui::SetNextItemWidth(220.0f);
+                if (ImGui::BeginCombo(option.name.c_str(), current)) {
+                    for (int choice = 0; choice <= static_cast<int>(option.choices.size()); ++choice) {
+                        const char* label = choice == 0 ? "Off" : option.choices[choice - 1].c_str();
+                        ImGui::PushID(choice); // two choices may share a name
+                        const bool picked = ImGui::Selectable(label, choice == option.choice);
+                        ImGui::PopID();
+                        if (picked && choice != option.choice) {
+                            SendModsRequest("POST", "mods?id=" + mod.id + "&opt=" + std::to_string(option.index) +
+                                                        "&choice=" + std::to_string(choice));
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndDisabled();
+            ImGui::Unindent();
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndDisabled();
+
+    // Uploads and deletions from the phone count too: compare what a new game would load with
+    // what this one loaded.
+    const std::string startRevision = RemoteStore::ModRevisionAtStart();
+    if (view.loaded && !view.revision.empty() && !startRevision.empty() && view.revision != startRevision) {
+        ImGui::Separator();
+        ImGui::TextUnformatted("Mod changes apply the next time the game starts.");
+        if (ImGui::Button("Exit the game now")) {
+            ExitForAuroraWindowClose();
+        }
+    }
+    ImGui::PopTextWrapPos();
+}
+
 void DrawFpsOverlay() {
     AuroraPresentTiming presentTiming{};
     aurora_get_present_timing(&presentTiming);
@@ -1565,6 +1883,8 @@ void UpdateBootShaderState() {
     if (queued == 0 || now - g_bootShaderWaitStart > kBootShaderWaitLimit) {
         g_bootShadersReady.store(true, std::memory_order_release);
     }
+    // Every core may compile while the wait screen is up; afterwards they belong to the game again.
+    aurora_set_pipeline_boost(BootShaderWait());
 }
 
 void DrawExitPrompt() {
@@ -1703,6 +2023,38 @@ void DrawTopBar() {
         DrawRebindPrompt();
         ImGui::EndMenu();
     }
+
+    if (RemoteStore::Enabled()) {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(kControllerMenuWidth, 0.0f),
+                                            ImVec2(FLT_MAX, viewport->Size.y * 0.75f));
+        if (ImGui::BeginMenu("Mods")) {
+            DrawModsMenu();
+            ImGui::EndMenu();
+        }
+    }
+
+#if MKW_HOST_TVOS
+    {
+        const int phonesConnected = PhoneRemote::Hub::Instance().ConnectedCount(PhoneRemote::NowMs());
+        char phoneLabel[48];
+        if (phonesConnected > 0) std::snprintf(phoneLabel, sizeof(phoneLabel), "Pair phone (%d connected)###pairphone", phonesConnected);
+        else std::snprintf(phoneLabel, sizeof(phoneLabel), "Pair phone###pairphone");
+        ImGui::SetNextWindowSizeConstraints(ImVec2(kControllerMenuWidth, 0.0f), ImVec2(FLT_MAX, viewport->Size.y * 0.9f));
+        const bool open = ImGui::BeginMenu(phoneLabel);
+        if (open && !g_phonePairingOpen) {
+            PhoneRemote::Hub::Instance().OpenPairing(PhoneRemote::NowMs()); // a new code each time it opens
+            PhoneServer::Start();
+            g_phonePairingOpen = true;
+        } else if (!open && g_phonePairingOpen) {
+            PhoneRemote::Hub::Instance().ClosePairing(); // the code stays good for its two minutes
+            g_phonePairingOpen = false;
+        }
+        if (open) {
+            DrawPhonePairingMenu();
+            ImGui::EndMenu();
+        }
+    }
+#endif
 
     const std::string audioLabel = g_audioMuted
         ? "Audio: Muted"
@@ -2007,6 +2359,10 @@ void NotifyStrapInputAccepted() noexcept {
         g_startupDismissFrame.store(g_presentedFrame + kStrapTransitionCoverFrames,
                                     std::memory_order_release);
     }
+}
+
+bool BootShaderWait() noexcept {
+    return g_bootShaderNotice && !g_bootShadersReady.load(std::memory_order_acquire);
 }
 
 void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }

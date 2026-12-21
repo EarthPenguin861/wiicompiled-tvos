@@ -482,6 +482,8 @@ namespace {
 // already elapse while this frame was being produced?". Producer-thread only.
 uint32_t s_lastPacedRetraceCount = ~0u;
 
+constexpr auto kBootShaderFrameHold = 100ms;
+
 // Last presentation anchor handed to Aurora, in nanoseconds on the VI retrace
 // grid. Guarantees consecutive sealed frames never share an anchor (see the
 // comment at the stamping site). Producer-thread only, like the memo above.
@@ -585,6 +587,13 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     }
 
     EndAuroraFrame();
+    // Behind the "Compiling shaders" screen nobody sees the game, but it would keep both cores of an
+    // Apple TV HD busy and starve the compiler. Hold it to about eight frames a second there: slow
+    // enough to free the cores, and few enough missed retraces to be caught up by the next frame.
+    if (paceToRetrace && settings_overlay::BootShaderWait()) {
+        paceDeadline = std::max(paceDeadline, Clock::now() + kBootShaderFrameHold);
+        paceThisFrame = true;
+    }
     if (paceThisFrame) {
         PaceToRetraceBoundary(paceDeadline);
         std::lock_guard<std::mutex> lock(g_viMutex);

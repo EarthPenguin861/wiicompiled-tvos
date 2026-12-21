@@ -291,6 +291,12 @@ else
     step bundle 'Assembling WiiCompiled.app without the game data (--no-bundle-data)'
     rsync -a --delete --exclude '/_CodeSignature' --exclude '/embedded.mobileprovision' "$built_app/" "$app/"
     rm -rf "$app/DATA"
+    # Optional Config.seed.toml in the --app-art folder: the game server's address for a first launch
+    # (runtime_config.h EnsureConfigFile), so a small build needs no files copied into it by hand.
+    if [[ -n "$app_art" && -f "$app_art/Config.seed.toml" ]]; then
+        cp "$app_art/Config.seed.toml" "$app/Config.seed.toml"
+        note 'Config.seed.toml (the game server address) is built into the app'
+    fi
     note 'The app reads the game files from Library/Caches/WiiCompiled/DATA in its container; copy them there once (README.md)'
 fi
 rm -rf "$app/_CodeSignature" "$app/embedded.mobileprovision"

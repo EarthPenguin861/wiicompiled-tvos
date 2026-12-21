@@ -314,6 +314,22 @@ inline void EnsureConfigFile() {
             return;
         }
     }
+    // A small build (no game files inside) carries Config.seed.toml next to the executable: just
+    // the game server's address, so the very first launch can fetch everything else from it.
+    if (const auto executableDirectory = ExecutableDirectory()) {
+        if (std::ifstream seed(*executableDirectory / "Config.seed.toml", std::ios::binary); seed) {
+            const std::string text((std::istreambuf_iterator<char>(seed)), std::istreambuf_iterator<char>());
+            if (!text.empty()) {
+                if (std::ofstream seeded(path, std::ios::binary); seeded << text) {
+                    seeded.close();
+                    RuntimeConfigBackup::Save(text);
+                    std::cerr << "[runtime-config] created Config.toml from the app's built-in "
+                                 "game server settings" << std::endl;
+                    return;
+                }
+            }
+        }
+    }
 #endif
 
     std::ofstream output(path);
@@ -1244,10 +1260,10 @@ inline std::filesystem::path ResolvedDvdRoot() {
             const auto bundled = (*executableDirectory / kTvosBundledDvdRootName).lexically_normal();
             std::error_code ec;
             if (!std::filesystem::is_directory(bundled, ec)) {
-                const auto container = (ApplicationDataDirectory() / kTvosBundledDvdRootName).lexically_normal();
-                if (std::filesystem::is_directory(container, ec)) {
-                    return container;
-                }
+                // No game files inside the app: they live in the app's data folder, even when
+                // tvOS has deleted them. The game server then restores sys/ there (dvd.cpp); the
+                // app itself is read-only, so it could not be restored in place.
+                return (ApplicationDataDirectory() / kTvosBundledDvdRootName).lexically_normal();
             }
             return bundled;
         }

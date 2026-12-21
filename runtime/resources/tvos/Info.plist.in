@@ -65,6 +65,6 @@
 	<string>Bluetooth is used only to talk to game controllers.</string>
 	<!-- [remote] url: game files and save copies on a server in the home network. -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Game files and save backups can be kept on a computer in your home network.</string>
+	<string>Game files and save backups can be kept on a computer in your home network, and phones on your network can be paired as controllers from the settings bar.</string>
 </dict>
 </plist>
