@@ -70,6 +70,7 @@ struct PhoneState {
     float accel[3] = {};     // m/s^2 including gravity, x right, y up, z out of the screen
     float gyro[3] = {};
     bool hasAccel = false;
+    bool hasGyro = false;
 };
 enum class MessageType { Bad, State, Shake, Other };
 MessageType ParseMessage(const char* text, size_t size, PhoneState& state);
@@ -98,7 +99,7 @@ constexpr uint64_t kStaleMs = 3000;                   // without frames the butt
 struct PhoneInput {
     uint32_t buttons = 0;
     bool shake = false;
-    float tiltDegrees = 0.0f;  // + clockwise (right end down), from the accelerometer
+    float tiltDegrees = 0.0f;  // + clockwise (right end down): gyroscope, corrected toward gravity
 };
 
 struct PhoneInfo {

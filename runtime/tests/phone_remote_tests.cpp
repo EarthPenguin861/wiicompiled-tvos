@@ -167,9 +167,9 @@ static void TestMessages() {
     }
 }
 
-static std::string StateJson(uint32_t buttons, float x, float y, float z) {
-    char buf[200];
-    std::snprintf(buf, sizeof(buf), "{\"type\":\"state\",\"seq\":1,\"buttons\":%u,\"accel\":[%.3f,%.3f,%.3f],\"gyro\":[0,0,0]}", buttons, x, y, z);
+static std::string StateJson(uint32_t buttons, float x, float y, float z, float gz = 0.0f) {
+    char buf[220];
+    std::snprintf(buf, sizeof(buf), "{\"type\":\"state\",\"seq\":1,\"buttons\":%u,\"accel\":[%.3f,%.3f,%.3f],\"gyro\":[0,0,%.3f]}", buttons, x, y, z, gz);
     return buf;
 }
 
@@ -203,10 +203,7 @@ static void TestHub() {
     assert(hub.Read(1, 2200, in) && in.buttons == (kBtnTwo | kBtnRight) && !in.shake && std::fabs(in.tiltDegrees) < 0.01f);
     const std::string s2 = StateJson(0, -4.905f, 8.495f, 0.0f);  // right end down by 30 degrees
     assert(hub.OnMessage(a.player, a.connection, s2.data(), s2.size(), 2220));
-    assert(hub.Read(1, 2220, in) && std::fabs(in.tiltDegrees - 30.0f) < 0.1f && !in.shake);
-    const std::string s3 = StateJson(0, 4.905f, 8.495f, 0.0f);
-    hub.OnMessage(a.player, a.connection, s3.data(), s3.size(), 2240);
-    assert(hub.Read(1, 2240, in) && std::fabs(in.tiltDegrees + 30.0f) < 0.1f);
+    // (steering is filtered: see the gyroscope checks at the end)
     // A violent jolt reads as a shake and holds for 180 ms.
     const std::string jolt = StateJson(0, 30.0f, 9.81f, 20.0f);
     hub.OnMessage(a.player, a.connection, jolt.data(), jolt.size(), 2260);
@@ -253,6 +250,35 @@ static void TestHub() {
     hub.OpenPairing(later);
     Join e = hub.Connect(hub.Token(later), "", later);
     assert(e.ok && e.player == 3);
+    {
+        PhoneInput in;
+    // The gyroscope turns the wheel at once: 30 degrees clockwise in 100 ms (z rate -300 deg/s), with
+    // gravity following. Right end down by 30 degrees is gravity (-4.905, 8.495).
+    uint64_t t = later + 100;
+    const std::string s3level = StateJson(0, 0.0f, 9.81f, 0.0f);
+    hub.OnMessage(e.player, e.connection, s3level.data(), s3level.size(), t);
+    for (int i = 1; i <= 5; ++i) {
+        const float deg = 6.0f * i, rad = deg / 57.29578f;
+        const std::string sg = StateJson(0, -9.81f * std::sin(rad), 9.81f * std::cos(rad), 0.0f, -300.0f);
+        t += 20;
+        assert(hub.OnMessage(e.player, e.connection, sg.data(), sg.size(), t));
+    }
+    assert(hub.Read(2, t, in) && std::fabs(in.tiltDegrees - 30.0f) < 1.0f );
+    // Gravity alone (no rotation reported) is followed smoothly: within a second it reads -30.
+    const std::string s3 = StateJson(0, 4.905f, 8.495f, 0.0f);  // left end down by 30 degrees
+    for (int i = 0; i < 60; ++i) {
+        t += 20;
+        hub.OnMessage(e.player, e.connection, s3.data(), s3.size(), t);
+    }
+    assert(hub.Read(2, t, in) && std::fabs(in.tiltDegrees + 30.0f) < 2.0f);
+    // A jolt in the accelerometer alone barely moves the wheel.
+    const std::string bump = StateJson(0, -4.905f, 8.495f, 0.0f);
+    t += 20;
+    hub.OnMessage(e.player, e.connection, bump.data(), bump.size(), t);
+    assert(hub.Read(2, t, in) && in.tiltDegrees < -25.0f);
+    t += 20;
+    hub.OnMessage(e.player, e.connection, s3.data(), s3.size(), t);
+    }
     // Token lifetime: expires two minutes after the last use, a fresh one is made on demand.
     const std::string t2 = hub.Token(later + 1);
     assert(t2 == hub.Token(later + 2));

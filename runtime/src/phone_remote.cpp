@@ -512,6 +512,7 @@ MessageType ParseMessage(const char* text, size_t size, PhoneState& state) {
     }
     if (const Json* gyro = root.Find("gyro")) {
         if (!Vec3(gyro, parsed.gyro)) return MessageType::Bad;
+        parsed.hasGyro = true;
     }
     state = parsed;
     return MessageType::State;
@@ -542,9 +543,55 @@ struct Slot {
     bool haveGravity = false;
     float gravity[3] = {};
     uint64_t shakeUntilMs = 0;
+    // Steering angle like the Siri Remote's fused gravity: the gyroscope turns it, gravity pulls it
+    // back slowly so it never drifts. gyroSign is learned (iOS and Android browsers disagree).
+    bool haveTilt = false;
+    float tilt = 0.0f;              // degrees, + clockwise
+    float lastGravityTilt = 0.0f;
+    uint64_t tiltAtMs = 0;
+    float gyroAgreement = 0.0f;     // > 0: gyro z and gravity turn the same way with sign -1
     bool rumbleOn = false;
     bool rumbleDirty = false;
 };
+
+
+// The steering angle in the screen plane. Gravity alone (atan2 of the screen x/y components) jumps
+// with every bump; the gyroscope's rate about the screen's z axis is smooth but drifts. Blend them as
+// a complementary filter with a 0.3 s time constant, like the Siri Remote's fused motion.
+void UpdateTilt(Slot& slot, const PhoneState& state, uint64_t nowMs) {
+    const float* a = state.accel;
+    const float inPlane = std::sqrt(a[0] * a[0] + a[1] * a[1]);
+    const float length = std::sqrt(inPlane * inPlane + a[2] * a[2]);
+    if (length < 3.0f) return;
+    const float gravityTilt = std::atan2(-a[0], a[1]) * 57.29578f;
+    if (!slot.haveTilt || nowMs - slot.tiltAtMs > 250 || !state.hasGyro) {
+        slot.tilt = gravityTilt;
+        slot.lastGravityTilt = gravityTilt;
+        slot.tiltAtMs = nowMs;
+        slot.haveTilt = true;
+        return;
+    }
+    const float dt = static_cast<float>(nowMs - slot.tiltAtMs) / 1000.0f;
+    slot.tiltAtMs = nowMs;
+    float gravityStep = gravityTilt - slot.lastGravityTilt;
+    if (gravityStep > 180.0f) gravityStep -= 360.0f;
+    if (gravityStep < -180.0f) gravityStep += 360.0f;
+    slot.lastGravityTilt = gravityTilt;
+    // Clockwise is negative about z (z out of the screen) under the right-hand rule; learn it anyway.
+    const float gyroStep = -state.gyro[2] * dt;
+    if (std::fabs(gyroStep) > 0.5f && std::fabs(gravityStep) > 0.5f) {
+        slot.gyroAgreement = std::clamp(slot.gyroAgreement + (gyroStep * gravityStep > 0 ? 1.0f : -1.0f), -20.0f, 20.0f);
+    }
+    const float sign = slot.gyroAgreement < -5.0f ? -1.0f : 1.0f;
+    // Trust gravity less when the screen faces up or down (its x/y components are then mostly noise).
+    const float tau = 0.3f / std::max(0.2f, inPlane / length);
+    const float k = tau / (tau + dt);
+    float predicted = slot.tilt + sign * gyroStep;
+    float error = gravityTilt - predicted;
+    if (error > 180.0f) error -= 360.0f;
+    if (error < -180.0f) error += 360.0f;
+    slot.tilt = predicted + (1.0f - k) * error;
+}
 
 bool SameSecret(const std::string& a, const std::string& b) {
     if (a.size() != b.size() || a.empty()) return false;
@@ -703,6 +750,7 @@ bool Hub::OnMessage(int player, uint32_t connection, const char* text, size_t si
                 slot.shakeUntilMs = nowMs + kShakeHoldMs;
             }
         }
+        if (state.hasAccel) UpdateTilt(slot, state, nowMs);
     }
     return true;
 }
@@ -746,13 +794,7 @@ bool Hub::Read(uint32_t channel, uint64_t nowMs, PhoneInput& input) {
     if (!m->PresentLocked(slot, nowMs)) return false;
     input.buttons = slot.state.buttons;
     input.shake = nowMs < slot.shakeUntilMs;
-    if (slot.state.hasAccel) {
-        const float* a = slot.state.accel;
-        const float length = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-        if (length > 3.0f) {
-            input.tiltDegrees = std::asin(std::clamp(-a[0] / length, -1.0f, 1.0f)) * 57.29578f;
-        }
-    }
+    if (slot.haveTilt) input.tiltDegrees = std::clamp(slot.tilt, -90.0f, 90.0f);
     return true;
 }
 
