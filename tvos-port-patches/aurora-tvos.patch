@@ -673,10 +673,19 @@ index 9e1152c..ade47e8 100644
                                                StorageBufferSize + (UseTextureBuffer ? TextureUploadSize : 0);
  
 diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
-index e349eed..8372ac0 100644
+index e349eed..6a732c6 100644
 --- a/lib/gfx/pipeline_cache.cpp
 +++ b/lib/gfx/pipeline_cache.cpp
-@@ -25,15 +25,29 @@
+@@ -18,6 +18,8 @@
+ #include <condition_variable>
+ #include <deque>
+ #include <filesystem>
++#include <fstream>
++#include <string>
+ #include <functional>
+ #include <limits>
+ #include <mutex>
+@@ -25,17 +27,36 @@
  #include <ranges>
  #include <variant>
  #include <thread>
@@ -684,6 +693,7 @@ index e349eed..8372ac0 100644
 +#include <cstdlib>
 +#include <string_view>
  #include <type_traits>
++#include <utility>
  #include <vector>
  
 +#include <aurora/gfx.h>
@@ -697,6 +707,9 @@ index e349eed..8372ac0 100644
 +#include <TargetConditionals.h>
 +#if TARGET_OS_IPHONE
 +#include <os/proc.h>
++#include <mach-o/dyld.h>
++#include <sys/stat.h>
++#include <sys/sysctl.h>
 +#endif
 +#include <pthread/qos.h>
 +extern "C" void* objc_autoreleasePoolPush(void);
@@ -705,8 +718,11 @@ index e349eed..8372ac0 100644
 +
  namespace aurora::gx {
  void clear_shader_module_cache();
++void keep_shader_modules(bool keep) noexcept;
  }
-@@ -93,6 +107,10 @@ static std::vector<std::thread> g_pipelineThreads;
+ 
+ namespace aurora::gfx {
+@@ -93,6 +114,10 @@ static std::vector<std::thread> g_pipelineThreads;
  static std::atomic_bool g_pipelineThreadEnd = false;
  static std::condition_variable g_pipelineQueueCv;
  static std::condition_variable g_pipelineReadyCv;
@@ -717,7 +733,23 @@ index e349eed..8372ac0 100644
  static absl::flat_hash_map<PipelineRef, CompiledPipeline> g_pipelines;
  static absl::flat_hash_set<PipelineRef> g_requiredPipelines;
  static absl::flat_hash_map<HashType, KnownPipeline> g_knownPipelines;
-@@ -1003,7 +1021,60 @@ static void pipeline_cache_writer() {
+@@ -100,6 +125,7 @@ static std::optional<uint64_t> g_pipelineLayoutKey;
+ static std::deque<PendingPipeline> g_pipelineQueue;
+ static std::deque<PendingPipeline> g_backgroundPipelineQueue;
+ static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
++static absl::flat_hash_set<PipelineRef> g_wantedPipelines; // asked for while a worker was compiling them
+ static std::atomic_bool g_gpuCachePrunePending = false;
+ 
+ static sqlite3* g_pipelineCacheDb = nullptr;
+@@ -413,6 +439,7 @@ static void promote_pending_pipeline(PipelineRef hash, PipelinePriority priority
+ 
+   auto backgroundIt = find_pending_pipeline(g_backgroundPipelineQueue, hash);
+   if (backgroundIt == g_backgroundPipelineQueue.end()) {
++    g_wantedPipelines.insert(hash); // being compiled right now: it must not be let go
+     return;
+   }
+   if (priority == PipelinePriority::Blocking) {
+@@ -1003,19 +1030,129 @@ static void pipeline_cache_writer() {
    }
  }
  
@@ -736,6 +768,58 @@ index e349eed..8372ac0 100644
 +
 +// Room a race needs on top of the menus, with a margin. An app that passes its memory limit is killed
 +// without a report, so warming the cache must stop well before that.
++// tvOS: all known pipelines together do not fit in memory. The first KeptPipelines of the warm-up stay;
++// each later one is compiled, which leaves it in the system's shader cache, and let go again. The game
++// then gets it back in a few milliseconds when it is first drawn. A note beside the cache says that this
++// has been done for the installed build, so later launches only load the first ones.
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++constexpr uint32_t KeptPipelines = 300;
++#else
++constexpr uint32_t KeptPipelines = UINT32_MAX;
++#endif
++static uint32_t g_warmedPipelines = 0;                    // these four: under g_pipelineMutex
++static uint32_t g_activeWarmups = 0;
++static bool g_warmupIncomplete = false;
++static bool g_warmupSkipped = false;                      // only touched while the cache is being set up
++static std::string g_warmupKey;                           // empty: nothing to note down
++
++static std::filesystem::path warmup_note_path() {
++  return io::fs_path_from_string(g_config.cachePath) / "shaders_ready";
++}
++
++static std::string warmup_key([[maybe_unused]] uint64_t layoutKey) {
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++  char os[64] = {};
++  size_t size = sizeof(os) - 1;
++  sysctlbyname("kern.osversion", os, &size, nullptr, 0);
++  char executable[1024] = {};
++  uint32_t length = sizeof(executable);
++  struct stat info{};
++  if (_NSGetExecutablePath(executable, &length) != 0 || stat(executable, &info) != 0) {
++    return {};
++  }
++  return fmt::format("{} {} {} {:x}", os, static_cast<long long>(info.st_size),
++                     static_cast<long long>(info.st_mtime), layoutKey);
++#else
++  return {};
++#endif
++}
++
++static bool warmup_done(const std::string& key) {
++  std::string line;
++  std::ifstream file{warmup_note_path()};
++  return !key.empty() && file && std::getline(file, line) && line == key;
++}
++
++// Called with the lock held after each warm-up; true once, when the last one has finished.
++static bool warmup_finished_locked(std::string& key) {
++  if (g_warmupKey.empty() || g_activeWarmups != 0 || !g_backgroundPipelineQueue.empty()) {
++    return false;
++  }
++  key = std::exchange(g_warmupKey, {});
++  return !g_warmupIncomplete;
++}
++
 +static bool low_memory_for_warmup() {
 +#if defined(__APPLE__) && TARGET_OS_IPHONE
 +  constexpr size_t kReserveBytes = size_t{450} << 20;
@@ -750,6 +834,7 @@ index e349eed..8372ac0 100644
 +// next launch carries on from the results already in the GPU cache.
 +static void drop_background_pipelines_locked() {
 +  const size_t dropped = g_backgroundPipelineQueue.size();
++  g_warmupIncomplete = g_warmupIncomplete || dropped != 0;
 +  // The entries of the dropped pipelines were never looked up, so pruning now would delete them.
 +  g_gpuCachePrunePending = false;
 +  for (const auto& pending : g_backgroundPipelineQueue) {
@@ -779,7 +864,11 @@ index e349eed..8372ac0 100644
  #ifdef TRACY_ENABLE
    tracy::SetThreadName("Pipeline compilation thread");
  #endif
-@@ -1014,8 +1085,11 @@ static void pipeline_worker() {
+ 
+   while (g_hasPipelineThread || g_pipelinesPerFrame < BuildPipelinesPerFrame) {
+     PendingPipeline pending;
++    bool warmup = false, release = false;
+     {
        std::unique_lock lock{g_pipelineMutex};
        if (g_hasPipelineThread) {
          // Another worker may have consumed the remaining jobs since our last iteration.
@@ -793,7 +882,7 @@ index e349eed..8372ac0 100644
          });
        } else if (g_pipelineQueue.empty() && g_backgroundPipelineQueue.empty()) {
          return;
-@@ -1023,12 +1097,27 @@ static void pipeline_worker() {
+@@ -1023,16 +1160,51 @@ static void pipeline_worker() {
        if (g_pipelineThreadEnd) {
          break;
        }
@@ -802,9 +891,15 @@ index e349eed..8372ac0 100644
 +        continue;
 +      }
        auto& source = !g_pipelineQueue.empty() ? g_pipelineQueue : g_backgroundPipelineQueue;
++      warmup = &source == &g_backgroundPipelineQueue;
++      if (warmup) {
++        ++g_activeWarmups;
++        release = g_hasPipelineThread && ++g_warmedPipelines > KeptPipelines;
++      }
        pending = std::move(source.front());
        source.pop_front();
      }
++    gx::keep_shader_modules(!release);
 +    [[maybe_unused]] const CompileAutoreleasePool autoreleasePool;
 +    const auto compileStart = std::chrono::steady_clock::now();
      auto result = pending.create();
@@ -818,10 +913,56 @@ index e349eed..8372ac0 100644
 +        Log.info("Built {} pipelines, {} ms each on average", n, spentMs.load() / n);
 +      }
 +    }
++    std::string finishedKey;
++    bool finished = false;
      {
        std::lock_guard lock{g_pipelineMutex};
-       store_pipeline_locked(pending.hash, pending.cacheKey, std::move(result));
-@@ -1194,7 +1283,12 @@ void initialize_pipeline_cache() {
+-      store_pipeline_locked(pending.hash, pending.cacheKey, std::move(result));
++      const bool wanted = g_wantedPipelines.erase(pending.hash) != 0 || g_requiredPipelines.contains(pending.hash);
++      if (!release || wanted) {
++        store_pipeline_locked(pending.hash, pending.cacheKey, std::move(result));
++      }
+       g_pendingPipelines.erase(pending.hash);
++      if (warmup) {
++        --g_activeWarmups;
++        finished = warmup_finished_locked(finishedKey);
++      }
++    }
++    result = {}; // a pipeline that is not kept goes here, outside the lock
++    if (finished) {
++      std::ofstream{warmup_note_path(), std::ios::trunc} << finishedKey << '\n';
++      Log.info("All shaders prepared for this version");
+     }
+     if (!g_hasPipelineThread) {
+       g_pipelinesPerFrame += std::max(1u, pipelineCount);
+@@ -1169,6 +1341,14 @@ void rebuild_pipeline_cache() {
+     }
+   }
+   std::ranges::sort(known, {}, &KnownPipeline::firstFrameUsed);
++  const auto key = warmup_key(scene.key);
++  if (warmup_done(key)) {
++    // Compiled before by this very build: the rest is loaded when it is first drawn.
++    if (known.size() > KeptPipelines / 2) {
++      known.resize(KeptPipelines / 2, known.front());
++      g_warmupSkipped = true;
++    }
++  }
+   for (const auto& pipeline : known) {
+     std::visit(
+         [&](const auto& config) {
+@@ -1179,6 +1359,11 @@ void rebuild_pipeline_cache() {
+         },
+         pipeline.config);
+   }
++  if (!g_warmupSkipped) {
++    // Only now that all are queued can an empty queue mean that all are done.
++    std::lock_guard lock{g_pipelineMutex};
++    g_warmupKey = known.empty() ? std::string{} : key;
++  }
+ }
+ 
+ void initialize_pipeline_cache() {
+@@ -1194,13 +1379,18 @@ void initialize_pipeline_cache() {
      const auto workerCount = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
  
      for (unsigned int i = 0; i < workerCount; ++i) {
@@ -835,7 +976,14 @@ index e349eed..8372ac0 100644
      }
    }
  
-@@ -1216,6 +1310,7 @@ void shutdown_pipeline_cache() {
+   const size_t loadedCount = load_pipeline_cache();
+   rebuild_pipeline_cache();
+-  if (!g_pipelineCacheBroken && loadedCount > 0) {
++  if (!g_pipelineCacheBroken && loadedCount > 0 && !g_warmupSkipped) { // else unused entries would be thrown away
+     g_gpuCachePrunePending = true;
+   }
+ 
+@@ -1216,6 +1406,7 @@ void shutdown_pipeline_cache() {
        g_pipelineThreadEnd = true;
      }
      g_pipelineQueueCv.notify_all();
@@ -843,7 +991,20 @@ index e349eed..8372ac0 100644
      g_pipelineReadyCv.notify_all();
  
      for (auto& worker : g_pipelineThreads) {
-@@ -1259,6 +1354,19 @@ void end_pipeline_frame() {
+@@ -1239,6 +1430,12 @@ void shutdown_pipeline_cache() {
+   g_pipelineQueue.clear();
+   g_backgroundPipelineQueue.clear();
+   g_pendingPipelines.clear();
++  g_wantedPipelines.clear();
++  g_warmedPipelines = 0;
++  g_activeWarmups = 0;
++  g_warmupIncomplete = false;
++  g_warmupSkipped = false;
++  g_warmupKey.clear();
+ 
+   queuedPipelines = 0;
+   createdPipelines = 0;
+@@ -1259,6 +1456,19 @@ void end_pipeline_frame() {
    }
  }
  
@@ -863,7 +1024,7 @@ index e349eed..8372ac0 100644
  static thread_local bool t_requireReadyPipelines = false;
  
  RequireReadyPipelinesScope::RequireReadyPipelinesScope(bool enabled) noexcept : m_previous(t_requireReadyPipelines) {
-@@ -1302,3 +1410,5 @@ bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {
+@@ -1302,3 +1512,5 @@ bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {
  }
  
  } // namespace aurora::gfx
@@ -1026,6 +1187,35 @@ index 1217385..fbe463f 100644
    }
    pass.SetIndexBuffer(resources.indexBuffer, wgpu::IndexFormat::Uint16, data.idxRange.offset, data.idxRange.size);
    if (data.dstAlpha != UINT32_MAX) {
+diff --git a/lib/gx/shader.cpp b/lib/gx/shader.cpp
+index 893d6a3..af7bd8e 100644
+--- a/lib/gx/shader.cpp
++++ b/lib/gx/shader.cpp
+@@ -2321,8 +2321,11 @@ fn fs_main(in: VertexOutput) -> {10} {{{6}{5}{11}
+ namespace {
+ std::mutex shaderModuleMutex;
+ std::unordered_map<std::string, std::shared_future<wgpu::ShaderModule>> shaderModules;
++thread_local bool keepShaderModules = true;
+ } // namespace
+ 
++void keep_shader_modules(bool keep) noexcept { keepShaderModules = keep; }
++
+ void clear_shader_module_cache() {
+   // Pipeline workers are joined before the device's modules are released.
+   std::lock_guard lock(shaderModuleMutex);
+@@ -2352,8 +2355,10 @@ wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTar
+     if (it != shaderModules.end()) {
+       shared = it->second;
+     } else {
+-      shared = promise.get_future().share();
+-      shaderModules.emplace(key, shared);
++      if (keepShaderModules) {
++        shared = promise.get_future().share();
++        shaderModules.emplace(key, shared);
++      }
+       create = true;
+     }
+   }
 diff --git a/lib/rmlui/pipeline.cpp b/lib/rmlui/pipeline.cpp
 index 82fcbcd..926ecc0 100644
 --- a/lib/rmlui/pipeline.cpp
