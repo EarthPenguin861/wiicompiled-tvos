@@ -65,6 +65,7 @@ Build
   --parallel N                    Pin translation and build parallelism
   --translated-slp                Enable experimental SLP for translated game code (default: off)
   --thin-lto                      Optimize the game code and runtime across files with ThinLTO (default: off)
+  --guest-window MB               Compact guest memory window: 0 (default, off), 1024 or 514 MiB
   --pgo-generate                  Build that counts which game code runs (profile-guided optimization)
   --pgo-use FILE                  Optimize the game code with a merged .profdata from --pgo-generate
   --cmake PATH --ninja PATH       Override build tools
@@ -82,6 +83,7 @@ profile_path=""; sign_identity=""; no_sign=0; adhoc_sign=0; make_ipa=0; install=
 bundle_data=1
 translated_slp=OFF
 thin_lto=OFF
+guest_window=0
 pgo=""
 force_clean=0; parallel=0; cmake_bin=cmake; ninja_bin=ninja; dotnet_bin=dotnet; translator_bin=""
 setup_version=""
@@ -109,6 +111,7 @@ while (($#)); do
         --parallel) parallel=${2:-}; shift 2 ;;
         --translated-slp) translated_slp=ON; shift ;;
         --thin-lto) thin_lto=ON; shift ;;
+        --guest-window) guest_window=${2:-}; shift 2 ;;
         --pgo-generate) pgo=generate; shift ;;
         --pgo-use) pgo=${2:-}; [[ -f "$pgo" ]] || fail "--pgo-use needs an existing .profdata file"
                    [[ "$pgo" = /* ]] || pgo="$PWD/$pgo"; shift 2 ;;  # the compiler runs in the build dir
@@ -257,6 +260,7 @@ step configure-native 'Configuring the tvOS cross-build'
     -DMKW_TRANSLATED_COMPILE_JOBS="$translated_jobs" \
     -DMKW_TVOS_TRANSLATED_SLP="$translated_slp" \
     -DMKW_TVOS_THIN_LTO="$thin_lto" \
+    -DMKW_TVOS_GUEST_WINDOW_MB="$guest_window" \
     -DMKW_TVOS_PGO="$pgo" \
     -DMKW_TVOS_CPU="$cpu" \
     -DMKW_TVOS_BUNDLE_IDENTIFIER="$bundle_id" \

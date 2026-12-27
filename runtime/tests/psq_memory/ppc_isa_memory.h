@@ -74,7 +74,9 @@ inline Type ReadStack##Bits(uint32_t a) { \
 inline void WriteStack##Bits(uint32_t a, Type v) { \
     if (PsqTestMemory::directStack) PsqTestMemory::WriteHost(PsqTestMemory::Pointer(a), v); else PsqTestMemory::Write(a, v); } \
 inline Type ReadResolved##Bits(uint8_t* h, uint32_t o, uint32_t a) { return ReadResolved<Type>(h, o, a); } \
-inline void WriteResolved##Bits(uint8_t* h, uint32_t o, uint32_t a, Type v) { WriteResolved(h, o, a, v); }
+inline void WriteResolved##Bits(uint8_t* h, uint32_t o, uint32_t a, Type v) { WriteResolved(h, o, a, v); } \
+inline Type PsqRead##Bits(uint32_t a) { return PsqTestMemory::Read<Type>(a); } \
+inline void PsqWrite##Bits(uint32_t a, Type v) { PsqTestMemory::Write(a, v); }
 PSQ_TEST_MEMORY_WIDTH(8, uint8_t)
 PSQ_TEST_MEMORY_WIDTH(16, uint16_t)
 PSQ_TEST_MEMORY_WIDTH(32, uint32_t)

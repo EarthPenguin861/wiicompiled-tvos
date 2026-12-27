@@ -16,8 +16,19 @@
 // check-free FlatWriteRam* stores - therefore takes the checked page-table path
 // (Memory::*), which needs only the per-region backing stores. See
 // src/platform/tvos/guest_flat_memory_tvos.cpp.
-#if MKW_HOST_TVOS
+#if MKW_HOST_TVOS || defined(MKW_GUEST_WINDOW_HOST_TEST)
 #define MKW_GUEST_FLAT_VIEW_UNAVAILABLE 1
+#endif
+
+// Optional compact guest window for hosts without the flat view (CMake: MKW_TVOS_GUEST_WINDOW_MB,
+// off by default). Its value is the size of the window in MiB: 1024 or 514. See "Compact window" below.
+#if defined(MKW_GUEST_WINDOW_MB)
+#if !defined(MKW_GUEST_FLAT_VIEW_UNAVAILABLE)
+#error "MKW_GUEST_WINDOW_MB is only for hosts without the 4 GiB flat guest view"
+#endif
+#if MKW_GUEST_WINDOW_MB != 1024 && MKW_GUEST_WINDOW_MB != 514
+#error "MKW_GUEST_WINDOW_MB must be 1024 or 514"
+#endif
 #endif
 
 namespace GuestFlat {
@@ -75,5 +86,39 @@ inline constexpr bool RequiresCheckedAccess() noexcept { return false; }
 extern bool g_requiresCheckedAccess;
 inline bool RequiresCheckedAccess() noexcept { return g_requiresCheckedAccess; }
 #endif
+
+// Compact window. Masking a guest address with 0x3FFFFFFF folds the physical, cached and uncached
+// mirrors of MEM1 (0x00000000) and MEM2 (0x10000000), the overlay above MEM1 (0x01800000) and the
+// locked cache (0xE0000000 -> 0x20000000) into one range, so translated code reaches guest RAM at
+// g_windowBase + (address & kWindowMask) without a table lookup. Everything in the range that is not
+// guest RAM, the folded MMIO window (0x0C000000..0x0DFFFFFF) included, is PROT_NONE.
+//
+//   - 1024: the range covers every folded address, so a load needs no check at all; a wild pointer
+//     either faults (and is reported) or lands in guest RAM, never in host memory.
+//   - 514: covers the mapped part only, for a device without 1 GiB of contiguous address space. Loads
+//     then compare the folded address with the end of the window first.
+//
+// Stores other than the translator's proven stack stores test g_windowPlainPages (one byte per 4 KiB
+// guest page, by unfolded address), which is set only for pages the checked path would store to
+// directly. MMIO, executable, unmapped and region-edge pages take the checked path unchanged.
+//
+// Memory::Read*/Write* themselves stay on the page tables: the native HLE code catches the
+// Memory::AccessViolation they throw for a bad address, which a page fault cannot provide.
+#if defined(MKW_GUEST_WINDOW_MB)
+inline constexpr bool kHasWindow = true;
+inline constexpr uint32_t kWindowSpan = static_cast<uint32_t>(MKW_GUEST_WINDOW_MB) << 20;
+#else
+inline constexpr bool kHasWindow = false;
+inline constexpr uint32_t kWindowSpan = 1u << 30;
+#endif
+inline constexpr uint32_t kWindowMask = 0x3FFFFFFFu;
+inline constexpr bool kWindowCoversMask = kWindowSpan == kWindowMask + 1u;
+inline constexpr uint32_t kWindowPageShift = 12;
+
+// Reserved during static initialization and never changed afterwards; null when that failed, in which
+// case Initialize() throws before any guest code runs. `const` matters: it lets the compiler load the
+// base once per function instead of after every store and call.
+extern uint8_t* const g_windowBase;
+extern uint8_t g_windowPlainPages[1u << (32 - kWindowPageShift)];
 
 } // namespace GuestFlat

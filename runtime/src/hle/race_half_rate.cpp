@@ -18,6 +18,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "platform/address_space_probe.h"
 #include "platform/apple_target.h"
 #include "platform/host_device.h"
 #include "runtime_config.h"
@@ -67,6 +68,7 @@ extern "C" void RaceScene_CreateAndInitInstances_80554208(CpuContext* ctx) {
         Scope() { ++g_raceInitDepth; }
         ~Scope() { --g_raceInitDepth; }
     } scope;
+    AddressSpaceProbe::LogDuringFirstRace();
     MKW_GUEST_NEXT(80554208)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80554208, RaceScene_CreateAndInitInstances_80554208,

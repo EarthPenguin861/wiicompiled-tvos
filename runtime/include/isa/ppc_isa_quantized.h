@@ -190,15 +190,15 @@ inline T PpcReadUnpairedPsqInline(uint32_t addr)
 {
     if constexpr (sizeof(T) == 1)
     {
-        return static_cast<T>(Memory::Read8(addr));
+        return static_cast<T>(MemoryInline::PsqRead8(addr));
     }
     else if constexpr (sizeof(T) == 2)
     {
-        return static_cast<T>(Memory::Read16(addr));
+        return static_cast<T>(MemoryInline::PsqRead16(addr));
     }
     else
     {
-        return static_cast<T>(Memory::Read32(addr));
+        return static_cast<T>(MemoryInline::PsqRead32(addr));
     }
 }
 
@@ -207,17 +207,17 @@ inline std::pair<T, T> PpcReadPairPsqInline(uint32_t addr)
 {
     if constexpr (sizeof(T) == 1)
     {
-        const uint16_t packed = Memory::Read16(addr);
+        const uint16_t packed = MemoryInline::PsqRead16(addr);
         return { static_cast<T>(packed >> 8), static_cast<T>(packed) };
     }
     else if constexpr (sizeof(T) == 2)
     {
-        const uint32_t packed = Memory::Read32(addr);
+        const uint32_t packed = MemoryInline::PsqRead32(addr);
         return { static_cast<T>(packed >> 16), static_cast<T>(packed) };
     }
     else
     {
-        const uint64_t packed = Memory::Read64(addr);
+        const uint64_t packed = MemoryInline::PsqRead64(addr);
         return { static_cast<T>(packed >> 32), static_cast<T>(packed) };
     }
 }
@@ -227,15 +227,15 @@ inline void PpcWriteUnpairedPsqInline(uint32_t addr, T value)
 {
     if constexpr (sizeof(T) == 1)
     {
-        Memory::Write8(addr, static_cast<uint8_t>(value));
+        MemoryInline::PsqWrite8(addr, static_cast<uint8_t>(value));
     }
     else if constexpr (sizeof(T) == 2)
     {
-        Memory::Write16(addr, static_cast<uint16_t>(value));
+        MemoryInline::PsqWrite16(addr, static_cast<uint16_t>(value));
     }
     else
     {
-        Memory::Write32(addr, static_cast<uint32_t>(value));
+        MemoryInline::PsqWrite32(addr, static_cast<uint32_t>(value));
     }
 }
 
@@ -245,17 +245,17 @@ inline void PpcWritePairPsqInline(uint32_t addr, T first, T second)
     if constexpr (sizeof(T) == 1)
     {
         const uint16_t packed = (static_cast<uint16_t>(first) << 8) | static_cast<uint16_t>(second);
-        Memory::Write16(addr, packed);
+        MemoryInline::PsqWrite16(addr, packed);
     }
     else if constexpr (sizeof(T) == 2)
     {
         const uint32_t packed = (static_cast<uint32_t>(first) << 16) | static_cast<uint32_t>(second);
-        Memory::Write32(addr, packed);
+        MemoryInline::PsqWrite32(addr, packed);
     }
     else
     {
         const uint64_t packed = (static_cast<uint64_t>(first) << 32) | static_cast<uint64_t>(second);
-        Memory::Write64(addr, packed);
+        MemoryInline::PsqWrite64(addr, packed);
     }
 }
 
@@ -264,6 +264,11 @@ inline void PpcWritePairPsqInline(uint32_t addr, T first, T second)
 // reading stale bytes, and unmapped pages commit on demand, same as MemoryInline::Flat* loads.
 MKW_PPC_FORCE_INLINE const uint8_t* PpcTryGetPsqReadableHostInline(uint32_t addr)
 {
+#if defined(MKW_GUEST_WINDOW_MB)
+    if (!MemoryInline::WindowReadable(addr)) [[unlikely]]
+        return nullptr;
+    return MemoryInline::WindowHostNonNull(addr);
+#endif
     if (GuestFlat::RequiresCheckedAccess()) [[unlikely]]
         return nullptr;
     return MKW_FLAT_GUEST_BASE + addr;
@@ -276,6 +281,11 @@ MKW_PPC_FORCE_INLINE const uint8_t* PpcTryGetPsqReadableHostInline(uint32_t addr
 // executable, and unmapped pages still trap.
 MKW_PPC_FORCE_INLINE uint8_t* PpcTryGetPsqWritableHostInline(uint32_t addr)
 {
+#if defined(MKW_GUEST_WINDOW_MB)
+    if (!MemoryInline::WindowPlainStore(addr)) [[unlikely]]
+        return nullptr;
+    return MemoryInline::WindowHostNonNull(addr);
+#endif
     if (GuestFlat::RequiresCheckedAccess()) [[unlikely]]
         return nullptr;
     if (addr > UINT32_MAX - 7u) [[unlikely]]
@@ -294,7 +304,7 @@ inline double PpcLoadPairPsqFloatFastInline(uint32_t addr)
         return PpcLoadPairPsqFloatFromHostInline(host);
     }
     return PpcBitCastToDoubleInline(
-        PpcLoadPairPsqFloatBitsPackedInline(Memory::Read64(addr)));
+        PpcLoadPairPsqFloatBitsPackedInline(MemoryInline::PsqRead64(addr)));
 }
 
 inline double PpcLoadSinglePsqFloatFastInline(uint32_t addr)
@@ -310,21 +320,21 @@ inline double PpcLoadPairPsqIntegerFastInline(uint32_t addr, uint32_t scale = 0u
 {
     if constexpr (sizeof(ValueType) == 1)
     {
-        const uint16_t packed = Memory::Read16(addr);
+        const uint16_t packed = MemoryInline::PsqRead16(addr);
         return PpcMakePairedResultInline(
             PpcDequantizePsqInline(static_cast<ValueType>(packed >> 8), scale),
             PpcDequantizePsqInline(static_cast<ValueType>(packed), scale)).d;
     }
     else if constexpr (sizeof(ValueType) == 2)
     {
-        const uint32_t packed = Memory::Read32(addr);
+        const uint32_t packed = MemoryInline::PsqRead32(addr);
         return PpcMakePairedResultInline(
             PpcDequantizePsqInline(static_cast<ValueType>(packed >> 16), scale),
             PpcDequantizePsqInline(static_cast<ValueType>(packed), scale)).d;
     }
     else
     {
-        const uint64_t packed = Memory::Read64(addr);
+        const uint64_t packed = MemoryInline::PsqRead64(addr);
         return PpcMakePairedResultInline(
             PpcDequantizePsqInline(static_cast<ValueType>(packed >> 32), scale),
             PpcDequantizePsqInline(static_cast<ValueType>(packed), scale)).d;
@@ -349,7 +359,7 @@ inline void PpcStorePairPsqFloatFastInline(uint32_t addr, double value)
         PpcStorePairPsqFloatToHostInline(host, value);
         return;
     }
-    Memory::Write64(
+    MemoryInline::PsqWrite64(
         addr, PpcStorePairPsqFloatBitsPackedInline(PpcBitCastToU64Inline(value)));
 }
 
@@ -407,7 +417,7 @@ MKW_PPC_NO_INLINE inline void PpcStorePairPsqU8Scale61Fallback(
     const uint16_t packed = static_cast<uint16_t>(
         (static_cast<uint16_t>(PpcQuantizePsqU8Scale61Inline(fpr.paired.ps0)) << 8) |
         static_cast<uint16_t>(PpcQuantizePsqU8Scale61Inline(fpr.paired.ps1)));
-    Memory::Write16(addr, packed);
+    MemoryInline::PsqWrite16(addr, packed);
 }
 
 // The full-writable bias is already the runtime proof that this two-byte store
@@ -418,7 +428,12 @@ MKW_PPC_FORCE_INLINE void PpcStorePairPsqU8Scale61FastInline(
     uint32_t addr, double value)
 {
     uint8_t* host = nullptr;
+#if defined(MKW_GUEST_WINDOW_MB)
+    host = PpcTryGetPsqWritableHostInline(addr);
+    if (host == nullptr) [[unlikely]]
+#else
     if (!MemoryInline::TryGetWritablePointerFast(addr, sizeof(uint16_t), host))
+#endif
     {
         PpcStorePairPsqU8Scale61Fallback(addr, value);
         return;
@@ -662,7 +677,7 @@ inline double PpcLoadPairPsqFloatStackInline(uint32_t addr)
     uint8_t* host = nullptr;
     if (MemoryInline::TryGetPointerFast(addr, sizeof(uint64_t), host)) [[likely]]
         return PpcLoadPairPsqFloatFromHostInline(host);
-    return PpcBitCastToDoubleInline(PpcLoadPairPsqFloatBitsPackedInline(Memory::Read64(addr)));
+    return PpcBitCastToDoubleInline(PpcLoadPairPsqFloatBitsPackedInline(MemoryInline::PsqRead64(addr)));
 }
 
 inline double PpcLoadSinglePsqFloatStackInline(uint32_t addr)
@@ -717,7 +732,7 @@ inline void PpcStorePairPsqFloatStackInline(uint32_t addr, double value)
         PpcStorePairPsqFloatToHostInline(host, value);
         return;
     }
-    Memory::Write64(addr, PpcStorePairPsqFloatBitsPackedInline(PpcBitCastToU64Inline(value)));
+    MemoryInline::PsqWrite64(addr, PpcStorePairPsqFloatBitsPackedInline(PpcBitCastToU64Inline(value)));
 }
 
 template <typename QuantizedType>
