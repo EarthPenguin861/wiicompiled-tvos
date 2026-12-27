@@ -3,20 +3,52 @@
 #include "isa/big_endian.h"
 
 // AX/DSP fixed-point mix kernels: the inner loops of the AXWii command-list mix in ax_mix.cpp.
-// Each exists as a scalar reference (a literal transcription of the loop it replaced) and an AVX2 form.
+// Each has a scalar reference and architecture-specific SIMD forms (AVX2, NEON).
+// The NEON forms are by patchzyy, from patchzyy/Wiicompiled PR #421 (a170c80).
+// NEON covers only MixAddRamp and StoreBigEndian32: the other hand-written forms were slower than
+// the compiler's own code for the scalar loops on a Raspberry Pi.
+// Compare with scalar: build with -DMKW_AX_MIX_FORCE_SCALAR, or run with MKW_AX_MIX_NEON=0.
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) && !defined(MKW_AX_MIX_FORCE_SCALAR)
 #include <immintrin.h>
 #define MKW_AX_MIX_AVX2 1
 #else
 #define MKW_AX_MIX_AVX2 0
 #endif
 
+#if !defined(MKW_AX_MIX_FORCE_SCALAR) && !MKW_AX_MIX_AVX2 && defined(__aarch64__) && \
+    defined(__ARM_NEON) && !defined(__AARCH64EB__)
+#include <arm_neon.h>
+#define MKW_AX_MIX_NEON 1
+#else
+#define MKW_AX_MIX_NEON 0
+#endif
+
 namespace AxMixKernels {
+
+#if MKW_AX_MIX_NEON
+// MKW_AX_MIX_NEON=0 selects the scalar loops in the same build (read once).
+inline bool UseNeon() {
+    static const bool use = [] {
+        const char* value = std::getenv("MKW_AX_MIX_NEON");
+        return value == nullptr || value[0] != '0';
+    }();
+    return use;
+}
+#endif
+
+// Mix buses retain the low 32 bits, matching the SIMD adds.
+inline int32_t AddWrap32(int32_t value, uint32_t addend) {
+    const uint32_t bits = static_cast<uint32_t>(value) + addend;
+    int32_t result;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
 
 inline int16_t ClampToS16(int32_t value) {
     if (value < -0x8000) {
@@ -39,7 +71,7 @@ inline uint16_t MixAddRampScalar(int32_t* out, const int16_t* input, uint32_t co
         const int32_t scaled =
             (static_cast<int32_t>(input[i]) * static_cast<int32_t>(volume)) >> 15;
         const int16_t sample = ClampToS16(scaled);
-        out[i] += sample;
+        out[i] = AddWrap32(out[i], static_cast<uint32_t>(sample));
         volume = static_cast<uint16_t>(volume + delta);
         last = sample;
     }
@@ -90,10 +122,47 @@ inline uint16_t MixAddRampAvx2(int32_t* out, const int16_t* input, uint32_t coun
         const int32_t scaled =
             (static_cast<int32_t>(input[i]) * static_cast<int32_t>(volume)) >> 15;
         const int16_t sample = ClampToS16(scaled);
-        out[i] += sample;
+        out[i] = AddWrap32(out[i], static_cast<uint32_t>(sample));
         volume = static_cast<uint16_t>(volume + delta);
         last = sample;
     }
+    dpop = last;
+    return volume;
+}
+#endif
+
+#if MKW_AX_MIX_NEON
+inline uint16x4_t Ramp4(uint16_t volume, uint16_t delta) {
+    static constexpr uint16_t lanes[] = {0, 1, 2, 3};
+    return vmla_n_u16(vdup_n_u16(volume), vld1_u16(lanes), delta);
+}
+
+inline int16x4_t ScaleBlock4(int16x4_t samples, uint16x4_t ramp) {
+    const int32x4_t gain = vreinterpretq_s32_u32(vmovl_u16(ramp));
+    const int32x4_t product = vmulq_s32(vmovl_s16(samples), gain);
+    return vqmovn_s32(vshrq_n_s32(product, 15));
+}
+
+inline uint16_t MixAddRampNeon(int32_t* out, const int16_t* input, uint32_t count,
+                               uint16_t volume, uint16_t delta, int16_t& dpop) {
+    uint32_t i = 0;
+    int16_t last = dpop;
+    if (count >= 4) {
+        uint16x4_t ramp = Ramp4(volume, delta);
+        const uint16x4_t step = vdup_n_u16(static_cast<uint16_t>(delta * 4u));
+        int16x4_t block = vdup_n_s16(0);
+        for (; count - i >= 4; i += 4) {
+            block = ScaleBlock4(vld1_s16(input + i), ramp);
+            // Unsigned add: the bus wraps, and signed overflow would be undefined.
+            vst1q_s32(out + i, vreinterpretq_s32_u32(vaddq_u32(
+                vreinterpretq_u32_s32(vld1q_s32(out + i)),
+                vreinterpretq_u32_s32(vmovl_s16(block)))));
+            ramp = vadd_u16(ramp, step);
+        }
+        last = vget_lane_s16(block, 3);
+        volume = vget_lane_u16(ramp, 0);
+    }
+    volume = MixAddRampScalar(out + i, input + i, count - i, volume, delta, last);
     dpop = last;
     return volume;
 }
@@ -103,6 +172,11 @@ inline uint16_t MixAddRamp(int32_t* out, const int16_t* input, uint32_t count,
                            uint16_t volume, uint16_t delta, int16_t& dpop) {
 #if MKW_AX_MIX_AVX2
     return MixAddRampAvx2(out, input, count, volume, delta, dpop);
+#elif MKW_AX_MIX_NEON
+    if (UseNeon()) {
+        return MixAddRampNeon(out, input, count, volume, delta, dpop);
+    }
+    return MixAddRampScalar(out, input, count, volume, delta, dpop);
 #else
     return MixAddRampScalar(out, input, count, volume, delta, dpop);
 #endif
@@ -179,8 +253,9 @@ inline uint16_t ScaleRamp(int16_t* samples, uint32_t count, uint16_t volume,
 inline void MixAccumRamp32Scalar(int32_t* dst, const int32_t* src, const uint16_t* ramp,
                                  uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
-        dst[i] += static_cast<int32_t>(
-            (static_cast<int64_t>(src[i]) * static_cast<int64_t>(ramp[i])) >> 15);
+        const int64_t product = static_cast<int64_t>(src[i]) * ramp[i];
+        const uint32_t scaled = static_cast<uint32_t>(static_cast<uint64_t>(product) >> 15);
+        dst[i] = AddWrap32(dst[i], scaled);
     }
 }
 
@@ -208,8 +283,9 @@ inline void MixAccumRamp32Avx2(int32_t* dst, const int32_t* src, const uint16_t*
                             _mm256_add_epi32(acc, result));
     }
     for (; i < count; ++i) {
-        dst[i] += static_cast<int32_t>(
-            (static_cast<int64_t>(src[i]) * static_cast<int64_t>(ramp[i])) >> 15);
+        const int64_t product = static_cast<int64_t>(src[i]) * ramp[i];
+        const uint32_t scaled = static_cast<uint32_t>(static_cast<uint64_t>(product) >> 15);
+        dst[i] = AddWrap32(dst[i], scaled);
     }
 }
 #endif
@@ -270,9 +346,26 @@ inline void LoadBigEndian32Avx2(int32_t* dst, const uint8_t* src, size_t count) 
 }
 #endif
 
+#if MKW_AX_MIX_NEON
+inline void StoreBigEndian32Neon(uint8_t* dst, const int32_t* src, size_t count) {
+    size_t i = 0;
+    for (; count - i >= 4; i += 4) {
+        const uint8x16_t bytes = vreinterpretq_u8_s32(vld1q_s32(src + i));
+        vst1q_u8(dst + i * sizeof(uint32_t), vrev32q_u8(bytes));
+    }
+    StoreBigEndian32Scalar(dst + i * sizeof(uint32_t), src + i, count - i);
+}
+#endif
+
 inline void StoreBigEndian32(uint8_t* dst, const int32_t* src, size_t count) {
 #if MKW_AX_MIX_AVX2
     StoreBigEndian32Avx2(dst, src, count);
+#elif MKW_AX_MIX_NEON
+    if (UseNeon()) {
+        StoreBigEndian32Neon(dst, src, count);
+        return;
+    }
+    StoreBigEndian32Scalar(dst, src, count);
 #else
     StoreBigEndian32Scalar(dst, src, count);
 #endif
