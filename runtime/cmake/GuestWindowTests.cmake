@@ -23,3 +23,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME ${_target} COMMAND ${_target})
     endforeach()
 endif()
+
+# The MKW_FAST_SINGLES forms of the guest float helpers against the forms they replace (AArch64 hosts).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(mkw_fast_paths_tests "${MKW_TEST_RUNTIME_DIR}/tests/fast_paths_tests.cpp")
+    target_include_directories(mkw_fast_paths_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
+    target_compile_definitions(mkw_fast_paths_tests PRIVATE MKW_GUEST_WINDOW_HOST_TEST)
+    target_compile_features(mkw_fast_paths_tests PRIVATE cxx_std_20)
+    target_compile_options(mkw_fast_paths_tests PRIVATE -O2 -fno-fast-math -ffp-contract=off -w)
+    add_test(NAME mkw_fast_paths_tests COMMAND mkw_fast_paths_tests)
+endif()

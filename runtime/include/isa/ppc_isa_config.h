@@ -12,6 +12,20 @@
 #error "ppc_isa_config.h has no SIMD intrinsics header for this architecture"
 #endif
 
+// Faster forms of hot guest helpers, each exact against the form it replaces (runtime/tests/fast_paths_tests.cpp).
+// Set to 0 to compile the old forms back in for a comparison (CMake: MKW_TVOS_DISABLE_FAST).
+//   MKW_FAST_SINGLES       AArch64 only: single-precision rounding, stfs and paired loads/stores
+//   MKW_FAST_STACK_ACCESS  one table test for r1-relative stores, the rest out of line
+#if !defined(__aarch64__)
+#undef MKW_FAST_SINGLES
+#define MKW_FAST_SINGLES 0
+#elif !defined(MKW_FAST_SINGLES)
+#define MKW_FAST_SINGLES 1
+#endif
+#if !defined(MKW_FAST_STACK_ACCESS)
+#define MKW_FAST_STACK_ACCESS 1
+#endif
+
 inline constexpr bool MkwStateFreeAbiEnabled(uint32_t) noexcept
 {
     return true;

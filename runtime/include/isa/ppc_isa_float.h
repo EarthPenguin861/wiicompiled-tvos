@@ -191,8 +191,52 @@ inline bool MkwHostNiActiveInline() noexcept
     return g_mkwHostNiActive;
 }
 
+// True only when the compiler can prove that value is a float widened to double (the result of a
+// single-precision operation or an lfs in the same function). LLVM folds the float round trip of
+// such a value to the value itself, so the comparison becomes a constant; it is never evaluated at
+// run time. Upstream WiiCompiled #461 (patchzyy) tracks the same fact in its translator.
+MKW_PPC_FORCE_INLINE bool PpcIsWidenedSingleInline(double value)
+{
+#if MKW_FAST_SINGLES
+    const bool same = PpcBitCastToU64Inline(static_cast<double>(static_cast<float>(value))) ==
+                      PpcBitCastToU64Inline(value);
+    return __builtin_constant_p(same) && same;
+#else
+    (void)value;
+    return false;
+#endif
+}
+
+#if MKW_FAST_SINGLES
+// What widening a float and rounding it back does to it on the host: subnormals become signed zeros
+// under FPCR.FZ and signaling NaNs become quiet. Written in assembly because the compiler takes that
+// round trip (and a multiplication by one) for no operation.
+MKW_PPC_FORCE_INLINE float PpcRequantizeSingleInline(float value)
+{
+    float result;
+    __asm__("fmul %s0, %s1, %s2" : "=w"(result) : "w"(value), "w"(1.0f));
+    return result;
+}
+#endif
+
+// With MKW_FAST_SINGLES the operand may be a widened float in a form the compiler can cancel the
+// conversion for but PpcIsWidenedSingleInline cannot prove (one arm of a branch). The float returned
+// is then the original one, so callers with a possible plain operand (frsp) must widen the result, as
+// translated code does: that conversion flushes and quiets it. Results of arithmetic are exact as is.
 inline float PpcForceSingleValueInline(double value)
 {
+#if MKW_FAST_SINGLES
+#if !defined(__clang__)
+    // GCC cancels the round trip without being able to prove it to __builtin_constant_p.
+    __asm__("" : "+w"(value));
+#endif
+    if (PpcIsWidenedSingleInline(value) || PpcIsWidenedSingleInline(-value))
+        return PpcRequantizeSingleInline(static_cast<float>(value));
+    // FPCR.FZ is set exactly when NI is (ppc_isa_fpenv.h), and AArch64 detects a tiny result before
+    // rounding, so the conversion itself makes the pre-round flush the mask below spells out. With
+    // nothing in between, the compiler also turns "widen, operate, round" into one float operation.
+    return static_cast<float>(value);
+#endif
     // FPSCR[NI] flushes an exact pre-round single-subnormal even when rounding would promote it
     // to the smallest normal. g_mkwNiFlushThreshold (2^-126 active, 0.0 inactive) turns the
     // flush into a branchless mask: a set compare lane keeps just the sign bit, a clear lane
@@ -218,11 +262,10 @@ inline float PpcForceSingleValueInline(double value)
 
 inline float PpcFlushSingleForNiInline(float value)
 {
-    if (!MkwHostNiActiveInline())
-        return value;
+    // Only nonzero subnormals need the thread-local NI mirror (upstream WiiCompiled, patchzyy).
     const uint32_t bits = PpcBitCastToU32Inline(value);
-    if ((bits & 0x7FFFFFFFu) < 0x00800000u) [[unlikely]]
-        return PpcBitCastToFloatInline(bits & 0x80000000u);
+    if ((bits << 1) - 1u < 0x00FFFFFFu) [[unlikely]]
+        return MkwHostNiActiveInline() ? PpcBitCastToFloatInline(bits & 0x80000000u) : value;
     return value;
 }
 
@@ -232,7 +275,7 @@ inline double PpcFlushPairedForNiInline(double value)
     return value;
 }
 
-inline double PpcForce25BitInline(double value)
+inline double PpcForce25BitExactInline(double value)
 {
     constexpr uint64_t kDoubleExpMask = 0x7FF0000000000000ULL;
     constexpr uint64_t kDoubleFracMask = 0x000FFFFFFFFFFFFFULL;
@@ -265,6 +308,29 @@ inline double PpcForce25BitInline(double value)
     }
 
     return PpcBitCastToDoubleInline(integral);
+}
+
+#if MKW_FAST_SINGLES
+MKW_PPC_NO_INLINE MKW_PPC_COLD inline double PpcForce25BitSubnormal(double value)
+{
+    return PpcForce25BitExactInline(value);
+}
+#endif
+
+inline double PpcForce25BitInline(double value)
+{
+#if MKW_FAST_SINGLES
+    // A widened float has nothing below bit 29.
+    if (PpcIsWidenedSingleInline(value))
+        return value;
+    if ((PpcBitCastToU64Inline(value) << 1) - 2u < 0x001FFFFFFFFFFFFEULL) [[unlikely]]
+        return PpcForce25BitSubnormal(value);
+    // (bits & ~0x7FFFFFF) + (bits & 0x8000000), in the vector register the value is already in.
+    const uint64x1_t bits = vreinterpret_u64_f64(vdup_n_f64(value));
+    return vget_lane_f64(vreinterpret_f64_u64(vshl_n_u64(vrshr_n_u64(bits, 28), 28)), 0);
+#else
+    return PpcForce25BitExactInline(value);
+#endif
 }
 
 struct PpcEstimateEntryInline

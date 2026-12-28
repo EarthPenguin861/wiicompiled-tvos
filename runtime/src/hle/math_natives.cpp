@@ -60,6 +60,9 @@ Mode GetMode() {
 struct NativeState {
     const char* name;
     std::atomic<bool> disabled{false};
+    // Set once every check below has passed for good (native mode, no overlay, verification done), so
+    // later calls test one plain flag instead of two guarded function statics and two counters.
+    std::atomic<bool> trusted{false};
     std::atomic<uint64_t> verified{0};
 };
 
@@ -73,6 +76,7 @@ bool ShouldVerify(const NativeState& state) {
 
 void RecordVerification(NativeState& state, bool same, uint32_t outAddress) {
     if (!same) {
+        state.trusted.store(false, std::memory_order_relaxed);
         if (!state.disabled.exchange(true, std::memory_order_relaxed)) {
             RT_LOGF("math-native", "%s: native result differs from the translation (out 0x%08X); "
                                    "using the translation from now on\n",
@@ -196,7 +200,7 @@ uint64_t PairStoreBits(double value) { return PpcStorePairPsqFloatBitsPackedInli
 
 // The 4 bytes psq_st (qr0, single) writes: ps0 as a single, as PpcStoreSinglePsqFloatFastInline does.
 uint32_t SingleStoreBits(double value) {
-    return PpcConvertToSingleFTZInline(PpcBitCastToU64Inline(static_cast<double>(PpcGetPs0Inline(value))));
+    return PpcStoreSinglePsqFloatBitsInline(value);
 }
 
 bool ConcatMatches(uint32_t ab, const ConcatResult& r) {
@@ -272,6 +276,10 @@ bool MultVecMatches(uint32_t dst, const MultVecResult& r) {
 } // namespace
 
 extern "C" void MTX_PSMTXConcat_80199d64(CpuContext* ctx) {
+    if (g_concat.trusted.load(std::memory_order_relaxed) && UsesFloatGqr0(ctx)) [[likely]] {
+        StoreConcat(ctx->gpr[5], ComputeConcat(ctx->gpr[3], ctx->gpr[4]));
+        return;
+    }
     if (GetMode() == Mode::Off || g_concat.disabled.load(std::memory_order_relaxed) ||
         !UsesFloatGqr0(ctx) || HasTranslationOverlay<0x80199D64>()) {
         MKW_GUEST_NEXT(80199D64)(ctx);
@@ -287,12 +295,14 @@ extern "C" void MTX_PSMTXConcat_80199d64(CpuContext* ctx) {
         return;
     }
     StoreConcat(ab, result);
+    g_concat.trusted.store(true, std::memory_order_relaxed);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80199D64, MTX_PSMTXConcat_80199d64, "MTX_PSMTXConcat_80199d64");
 
 extern "C" void MTX_PSMTXMultVec_8019a91c(CpuContext* ctx) {
-    if (GetMode() == Mode::Off || g_multVec.disabled.load(std::memory_order_relaxed) ||
-        !UsesFloatGqr0(ctx) || HasTranslationOverlay<0x8019A91C>()) {
+    const bool trusted = g_multVec.trusted.load(std::memory_order_relaxed) && UsesFloatGqr0(ctx);
+    if (!trusted && (GetMode() == Mode::Off || g_multVec.disabled.load(std::memory_order_relaxed) ||
+                     !UsesFloatGqr0(ctx) || HasTranslationOverlay<0x8019A91C>())) {
         MKW_GUEST_NEXT(8019A91C)(ctx);
         return;
     }
@@ -308,12 +318,15 @@ extern "C" void MTX_PSMTXMultVec_8019a91c(CpuContext* ctx) {
         MKW_GUEST_NEXT(8019A91C)(ctx);
         return;
     }
-    if (ShouldVerify(g_multVec)) {
+    if (!trusted && ShouldVerify(g_multVec)) {
         const MultVecResult result = RunMultVec(ctx, m, src, dst, false);
         MKW_GUEST_NEXT(8019A91C)(ctx);
         RecordVerification(g_multVec, MultVecMatches(dst, result), dst);
         return;
     }
     RunMultVec(ctx, m, src, dst, true);
+    if (!trusted) {
+        g_multVec.trusted.store(true, std::memory_order_relaxed);
+    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8019A91C, MTX_PSMTXMultVec_8019a91c, "MTX_PSMTXMultVec_8019a91c");

@@ -54,11 +54,27 @@ constexpr auto kIdleSpin = std::chrono::microseconds{50};
 constexpr size_t kFifoFlushBytes = 8 * 1024;
 constexpr uint8_t kFifoBurstTag = 0xB0;
 
-uint8_t* g_ring = nullptr;
-uint64_t g_write = 0;
-std::atomic<uint64_t> g_head{0};
-std::atomic<uint64_t> g_tail{0};
-std::atomic<bool> g_consumerWaiting{false};
+// The producer's position, each thread's published position and the wait flags sit on separate cache
+// lines: next to each other, every record made the two cores trade the line the other one was
+// working from. (Upstream WiiCompiled #462, patchzyy.)
+constexpr size_t kCacheLine = 64;
+
+alignas(kCacheLine) uint8_t* g_ring = nullptr;
+struct alignas(kCacheLine) Producer {  // game thread only
+    uint64_t write = 0;
+    // The last write position handed to the worker. Publishing every record kept the head cache line
+    // bouncing between the game thread and the polling worker.
+    uint64_t published = 0;
+    // Copy of a tail already observed; avoids reading the worker-written line per record.
+    uint64_t tailSeen = 0;
+    // How much new work is batched before it is handed to the worker. Set once in Start();
+    // MKW_GX_PUBLISH_BYTES=<256..65536> overrides it for benchmarking (fewer hand-offs vs fresher work).
+    uint64_t publishBytes = 2048;
+};
+Producer g_producer;
+alignas(kCacheLine) std::atomic<uint64_t> g_head{0};
+alignas(kCacheLine) std::atomic<uint64_t> g_tail{0};
+alignas(kCacheLine) std::atomic<bool> g_consumerWaiting{false};
 // The tail the game thread is blocked waiting for, kNotWaiting while it is not blocked. The worker
 // wakes it once that tail is reached. Waking it after every record instead made both threads
 // spend most of a Sync in the kernel (MKW_GX_WAKE_EACH=1 restores that, for benchmarking).
@@ -96,19 +112,12 @@ void WaitTailBriefly(std::unique_lock<std::mutex>& lock) {
 #endif
 }
 
-// Producer-only: the last write position handed to the worker. Publishing every record kept the
-// head cache line bouncing between the game thread and the polling worker.
-uint64_t g_published = 0;
-// How much new work the producer batches before handing it to the worker. Set once in Start();
-// MKW_GX_PUBLISH_BYTES=<256..65536> overrides it for benchmarking (fewer hand-offs vs fresher work).
-uint64_t g_publishBytes = 2048;
-
 void Publish() {
-    if (g_published == g_write) {
+    if (g_producer.published == g_producer.write) {
         return;
     }
-    g_published = g_write;
-    g_head.store(g_write, std::memory_order_seq_cst);
+    g_producer.published = g_producer.write;
+    g_head.store(g_producer.write, std::memory_order_seq_cst);
     if (g_consumerWaiting.load(std::memory_order_seq_cst)) {
         std::lock_guard lock{g_headMutex};
         g_headCv.notify_one();
@@ -142,17 +151,14 @@ void WaitForTail(uint64_t minTail, bool service, PerfStats::Wait kind) {
     }
 }
 
-// Producer-only copy of a tail already observed; avoids reading the worker-written line per record.
-uint64_t g_tailSeen = 0;
-
 void WaitForSpace(size_t bytes) {
-    if (g_write + bytes > kCapacity) {
-        const uint64_t minTail = g_write + bytes - kCapacity;
-        if (g_tailSeen >= minTail) {
+    if (g_producer.write + bytes > kCapacity) {
+        const uint64_t minTail = g_producer.write + bytes - kCapacity;
+        if (g_producer.tailSeen >= minTail) {
             return;
         }
-        g_tailSeen = g_tail.load(std::memory_order_acquire);
-        if (g_tailSeen < minTail) {
+        g_producer.tailSeen = g_tail.load(std::memory_order_acquire);
+        if (g_producer.tailSeen < minTail) {
             WaitForTail(minTail, false, PerfStats::Wait::GxRingFull);
         }
     }
@@ -282,14 +288,14 @@ void* Reserve(size_t payloadSize, void (*run)(void*)) {
         RT_LOGF(RT_TAG_GX, "GX worker command of %zu bytes exceeds the ring\n", total);
         std::abort();
     }
-    size_t offset = static_cast<size_t>(g_write % kCapacity);
+    size_t offset = static_cast<size_t>(g_producer.write % kCapacity);
     const size_t remaining = kCapacity - offset;
     if (total > remaining) {
         WaitForSpace(remaining);
         auto* wrap = reinterpret_cast<Header*>(g_ring + offset);
         wrap->run = nullptr;
         wrap->size = static_cast<uint32_t>(remaining);
-        g_write += remaining;
+        g_producer.write += remaining;
         // Publish the skip so the worker can drain past it while we wait for the front.
         Commit();
         offset = 0;
@@ -298,13 +304,13 @@ void* Reserve(size_t payloadSize, void (*run)(void*)) {
     auto* header = reinterpret_cast<Header*>(g_ring + offset);
     header->run = run;
     header->size = static_cast<uint32_t>(total);
-    g_write += total;
+    g_producer.write += total;
     return g_ring + offset + kHeaderSize;
 }
 
 // Anything that waits on the worker publishes first (WaitForTail), so batching here only delays it.
 void Commit() {
-    if (g_write - g_published >= g_publishBytes) {
+    if (g_producer.write - g_producer.published >= g_producer.publishBytes) {
         Publish();
     }
 }
@@ -355,8 +361,8 @@ void Sync() {
         if (detail::g_fifoPending) {
             detail::FlushFifo();
         }
-        WaitForTail(g_write, true, PerfStats::Wait::GxSync);
-    } while (detail::g_fifoPending || g_tail.load(std::memory_order_acquire) != g_write);
+        WaitForTail(g_producer.write, true, PerfStats::Wait::GxSync);
+    } while (detail::g_fifoPending || g_tail.load(std::memory_order_acquire) != g_producer.write);
 }
 
 bool OverlapFrames() {
@@ -385,7 +391,7 @@ void MarkFrameEnd() {
         detail::FlushFifo();
     }
     Publish();
-    g_frameEndMark = g_write;
+    g_frameEndMark = g_producer.write;
 }
 
 void WaitForMarkedFrameEnd() {
@@ -433,7 +439,7 @@ void Start() {
         // Digits only: strtoul would also take a sign and wrap a negative value.
         const bool digits = publish[0] >= '0' && publish[0] <= '9';
         if (digits && end != publish && *end == '\0' && bytes >= 256 && bytes <= 65536) {
-            g_publishBytes = bytes;
+            g_producer.publishBytes = bytes;
             RT_LOGF(RT_TAG_GX, "GX worker publishes every %lu bytes\n", bytes);
         } else {
             RT_LOGF(RT_TAG_GX, "ignoring MKW_GX_PUBLISH_BYTES=%s (want 256..65536)\n", publish);

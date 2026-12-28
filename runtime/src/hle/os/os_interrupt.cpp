@@ -49,15 +49,16 @@ inline void UpdateCurrentContextInterruptFlag(bool enabled)
 }
 } // namespace
 
-// Swaps the global flag, skipping the (full-barrier) atomic exchange when it already holds
-// `enabled`: the sound thread brackets almost every call with disable/restore pairs, mostly
-// nested inside an already-disabled section, and the exchange showed up at ~1% of the game thread.
+// Swaps the global flag. Guest code and its interrupt handlers all run on the game thread, so the
+// flag orders nothing between threads and needs no barrier: disable/restore pairs cost about 1.6%
+// of the game thread with an acquire load and an exchange here. (Upstream WiiCompiled #462, patchzyy.)
 inline bool SwapInterruptsEnabled(bool enabled)
 {
-    if (g_interrupts_enabled.load(std::memory_order_acquire) == enabled) {
-        return enabled;
+    const bool previous = g_interrupts_enabled.load(std::memory_order_relaxed);
+    if (previous != enabled) {
+        g_interrupts_enabled.store(enabled, std::memory_order_relaxed);
     }
-    return g_interrupts_enabled.exchange(enabled);
+    return previous;
 }
 
 // Minimal, host-side replacements for early OS interrupt/exception helpers.
@@ -84,7 +85,7 @@ extern "C" int32_t OS__EnableInterrupts_801a65c0()
 
 bool OS_HLE_InterruptsEnabled() noexcept
 {
-    return g_interrupts_enabled.load(std::memory_order_acquire);
+    return g_interrupts_enabled.load(std::memory_order_relaxed);
 }
 
 extern "C" uint32_t OS____InterruptInit_801a661c(uint32_t r3, uint32_t r4, uint32_t r5, uint32_t r6, uint32_t r7, uint32_t r8)

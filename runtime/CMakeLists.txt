@@ -86,6 +86,22 @@ if(MKW_PLATFORM_TVOS)
     if(NOT MKW_TVOS_GUEST_WINDOW_MB STREQUAL "0")
         add_compile_definitions(MKW_GUEST_WINDOW_MB=${MKW_TVOS_GUEST_WINDOW_MB})
     endif()
+    # For comparisons only: compile the older, slower forms of some hot guest helpers back in. A list of
+    # singles (single-precision rounding, stfs, paired loads and stores), stack (r1-relative accesses)
+    # and gx (register guard around GX setters), e.g. "singles;gx"; the environment variable of the same
+    # name sets the default. See include/isa/ppc_isa_config.h and include/guest_abi/native_cpu_calls.inc.
+    set(MKW_TVOS_DISABLE_FAST "$ENV{MKW_TVOS_DISABLE_FAST}" CACHE STRING "Fast guest helpers to turn off: singles;stack;gx")
+    foreach(_name IN LISTS MKW_TVOS_DISABLE_FAST)
+        if(_name STREQUAL "singles")
+            add_compile_definitions(MKW_FAST_SINGLES=0)
+        elseif(_name STREQUAL "stack")
+            add_compile_definitions(MKW_FAST_STACK_ACCESS=0)
+        elseif(_name STREQUAL "gx")
+            add_compile_definitions(MKW_PURE_GX_NATIVES=0)
+        else()
+            message(FATAL_ERROR "MKW_TVOS_DISABLE_FAST: unknown name ${_name}")
+        endif()
+    endforeach()
     # aurora's thread layer uses std::jthread/std::stop_token. The libc++ in Xcode 16 still
     # ships them as experimental, so expose them; both are header-only over the libc++
     # synchronization primitives tvOS has had since 14. Directory-scoped and set before

@@ -116,6 +116,24 @@ inline __m128i PpcStorePairPsqFloatBitsLanesInline(__m128i lanes)
 }
 #endif // defined(__x86_64__)
 
+#if MKW_FAST_SINGLES
+// The same two lane rules without leaving the vector register: the scalar forms above cost two
+// register-file crossings and about ten integer operations per pair. A NaN is the one value unequal
+// to itself, and a subnormal flushed by FPCR.FZ still equals itself.
+inline uint32x2_t PpcLoadPairPsqFloatBitsLanesInline(uint32x2_t lanes)
+{
+    const float32x2_t values = vreinterpret_f32_u32(lanes);
+    return vorr_u32(lanes, vbic_u32(vdup_n_u32(0x00400000u), vceq_f32(values, values)));
+}
+
+inline uint32x2_t PpcStorePairPsqFloatBitsLanesInline(uint32x2_t lanes)
+{
+    const uint32x2_t magnitude = vbic_u32(lanes, vdup_n_u32(0x80000000u));
+    const uint32x2_t keep = vorr_u32(vcgt_u32(magnitude, vdup_n_u32(0x007FFFFFu)), vdup_n_u32(0x80000000u));
+    return vand_u32(PpcLoadPairPsqFloatBitsLanesInline(lanes), keep);
+}
+#endif
+
 // host -> packed FPR double, guard already proven by the caller.
 inline double PpcLoadPairPsqFloatFromHostInline(const uint8_t* host)
 {
@@ -123,6 +141,9 @@ inline double PpcLoadPairPsqFloatFromHostInline(const uint8_t* host)
     const __m128i raw = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(host));
     return PpcM128ToPsInline(_mm_castsi128_ps(
         PpcLoadPairPsqFloatBitsLanesInline(PpcPsqSwapPairBytesInline(raw))));
+#elif MKW_FAST_SINGLES
+    const uint32x2_t lanes = vreinterpret_u32_u8(vrev64_u8(vld1_u8(host)));
+    return PpcM128ToPsInline(vreinterpret_f32_u32(PpcLoadPairPsqFloatBitsLanesInline(lanes)));
 #elif defined(__aarch64__)
     // The x86 path's full 8-byte pshufb reversal plus a same-endian load is,
     // taken together, exactly a 64-bit byteswap of a plain little-endian load:
@@ -143,6 +164,9 @@ inline void PpcStorePairPsqFloatToHostInline(uint8_t* host, double value)
     const __m128i lanes = PpcStorePairPsqFloatBitsLanesInline(
         _mm_castps_si128(PpcPsToM128Inline(value)));
     _mm_storel_epi64(reinterpret_cast<__m128i*>(host), PpcPsqSwapPairBytesInline(lanes));
+#elif MKW_FAST_SINGLES
+    const uint32x2_t lanes = PpcStorePairPsqFloatBitsLanesInline(vreinterpret_u32_f32(PpcPsToM128Inline(value)));
+    vst1_u8(host, vrev64_u8(vreinterpret_u8_u32(lanes)));
 #elif defined(__aarch64__)
     // Inverse of the load path above: bswap64 is its own inverse, so applying
     // it to the quieted packed value reproduces the on-disk big-endian bytes.
@@ -150,6 +174,17 @@ inline void PpcStorePairPsqFloatToHostInline(uint8_t* host, double value)
     const uint64_t swapped = __builtin_bswap64(quieted);
     std::memcpy(host, &swapped, sizeof(swapped));
 #endif
+}
+
+// 2^scale for a signed six-bit GQR scale, or its inverse: std::ldexp(1.0f, n) without the library
+// call it is for a scale known only at run time. Every exponent here is a normal float's.
+// (Upstream WiiCompiled #455 and later, patchzyy.)
+template <bool Inverse>
+inline float PpcPsqScaleFactorInline(uint32_t scale)
+{
+    const int exponent = static_cast<int>(scale ^ 32u) - 32;
+    const int biased = Inverse ? 127 - exponent : 127 + exponent;
+    return PpcBitCastToFloatInline(static_cast<uint32_t>(biased) << 23);
 }
 
 template <typename SignedType>
@@ -162,10 +197,7 @@ inline SignedType PpcScaleAndClampPsqInline(float value, uint32_t scale)
         return static_cast<SignedType>(std::clamp(value, kMin, kMax));
     }
 
-    const float factor = scale < 32u
-        ? std::ldexp(1.0f, static_cast<int>(scale))
-        : std::ldexp(1.0f, -(64 - static_cast<int>(scale)));
-    const float scaled = value * factor;
+    const float scaled = value * PpcPsqScaleFactorInline<false>(scale);
     constexpr float kMin = static_cast<float>(std::numeric_limits<SignedType>::min());
     constexpr float kMax = static_cast<float>(std::numeric_limits<SignedType>::max());
     return static_cast<SignedType>(std::clamp(scaled, kMin, kMax));
@@ -179,10 +211,7 @@ inline float PpcDequantizePsqInline(SignedType value, uint32_t scale)
         return static_cast<float>(value);
     }
 
-    const float factor = scale < 32u
-        ? std::ldexp(1.0f, -static_cast<int>(scale))
-        : std::ldexp(1.0f, static_cast<int>(64u - scale));
-    return static_cast<float>(value) * factor;
+    return static_cast<float>(value) * PpcPsqScaleFactorInline<true>(scale);
 }
 
 template <typename T>
@@ -268,6 +297,8 @@ MKW_PPC_FORCE_INLINE const uint8_t* PpcTryGetPsqReadableHostInline(uint32_t addr
     if (!MemoryInline::WindowReadable(addr)) [[unlikely]]
         return nullptr;
     return MemoryInline::WindowHostNonNull(addr);
+#elif defined(MKW_GUEST_FLAT_VIEW_UNAVAILABLE) && MKW_FAST_SINGLES
+    return MemoryInline::CheckedReadableHost(addr);  // the table test of Memory::Read64
 #endif
     if (GuestFlat::RequiresCheckedAccess()) [[unlikely]]
         return nullptr;
@@ -285,6 +316,8 @@ MKW_PPC_FORCE_INLINE uint8_t* PpcTryGetPsqWritableHostInline(uint32_t addr)
     if (!MemoryInline::WindowPlainStore(addr)) [[unlikely]]
         return nullptr;
     return MemoryInline::WindowHostNonNull(addr);
+#elif defined(MKW_GUEST_FLAT_VIEW_UNAVAILABLE) && MKW_FAST_SINGLES
+    return MemoryInline::CheckedWritableHost8(addr);  // the table tests of Memory::Write64
 #endif
     if (GuestFlat::RequiresCheckedAccess()) [[unlikely]]
         return nullptr;
@@ -486,10 +519,20 @@ inline void PpcStorePairPsqQuantizedFastInline(uint32_t addr, double value, uint
     }
 }
 
+// psq_st W=1 of a float: the same quieting and signed flush as the first lane of W=0, without
+// widening the lane first (upstream WiiCompiled, patchzyy).
+inline uint32_t PpcStoreSinglePsqFloatBitsInline(double value)
+{
+#if MKW_FAST_SINGLES
+    return PpcStorePsqFloatBitsInline(static_cast<uint32_t>(PpcBitCastToU64Inline(value) >> 32));
+#else
+    return PpcConvertToSingleFTZInline(PpcBitCastToU64Inline(static_cast<double>(PpcGetPs0Inline(value))));
+#endif
+}
+
 inline void PpcStoreSinglePsqFloatFastInline(uint32_t addr, double value)
 {
-    const uint32_t first = PpcConvertToSingleFTZInline(
-        PpcBitCastToU64Inline(static_cast<double>(PpcGetPs0Inline(value))));
+    const uint32_t first = PpcStoreSinglePsqFloatBitsInline(value);
     PpcWriteUnpairedPsqInline(addr, first);
 }
 
@@ -601,7 +644,7 @@ inline void PpcStorePairPsqQuantizedResolvedInline(uint8_t* resolvedHost, uint32
 
 inline void PpcStoreSinglePsqFloatResolvedInline(uint8_t* resolvedHost, uint32_t offset, uint32_t addr, double value)
 {
-    const uint32_t first = PpcConvertToSingleFTZInline(PpcBitCastToU64Inline(static_cast<double>(PpcGetPs0Inline(value))));
+    const uint32_t first = PpcStoreSinglePsqFloatBitsInline(value);
     MemoryInline::WriteResolved32(resolvedHost, offset, addr, first);
 }
 
@@ -768,8 +811,7 @@ inline void PpcStorePairPsqQuantizedStackInline(uint32_t addr, double value, uin
 
 inline void PpcStoreSinglePsqFloatStackInline(uint32_t addr, double value)
 {
-    const uint32_t first = PpcConvertToSingleFTZInline(
-        PpcBitCastToU64Inline(static_cast<double>(PpcGetPs0Inline(value))));
+    const uint32_t first = PpcStoreSinglePsqFloatBitsInline(value);
     PpcWriteUnpairedPsqStackInline(addr, first);
 }
 

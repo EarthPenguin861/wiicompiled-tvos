@@ -3,6 +3,7 @@
 #include "guest_abi/exec_guard.h"
 #include "guest_abi/flat_memory.h"
 #include "guest_abi/memory.h"
+#include "../isa/ppc_isa_config.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -149,6 +150,24 @@ MKW_MEMORY_NO_INLINE MKW_MEMORY_COLD inline uint32_t ConvertPpcDoubleToSubnormal
 MKW_MEMORY_FORCE_INLINE uint32_t ConvertPpcDoubleToSingleBits(double value) {
     uint64_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
+#if MKW_FAST_SINGLES
+    // A value the compiler sees was widened from a float (PpcIsWidenedSingleInline in
+    // isa/ppc_isa_float.h) is that float again for zero, normal numbers and infinity. The compiler
+    // hands back the float from before the widening, so the two kinds the widening itself changes,
+    // subnormals under FPCR.FZ and signaling NaNs, take the general conversion of the double.
+    // (After ConvertPpcKnownSingleToSingleBits of upstream WiiCompiled #461, patchzyy.)
+    const float narrowed = static_cast<float>(value);
+    const double widened = static_cast<double>(narrowed);
+    uint64_t widenedBits = 0;
+    std::memcpy(&widenedBits, &widened, sizeof(widenedBits));
+    const bool same = widenedBits == bits;
+    if (__builtin_constant_p(same) && same) {
+        uint32_t single = 0;
+        std::memcpy(&single, &narrowed, sizeof(single));
+        const uint32_t magnitude = single << 1;
+        if (magnitude - 0x01000000u <= 0xFE000000u || magnitude == 0u) [[likely]] return single;
+    }
+#endif
     const uint32_t exponent = static_cast<uint32_t>((bits >> 52) & 0x7FFu);
     // The subnormal-single arm applies to exactly the exponents 874..896; every
     // other exponent takes the plain sign/exponent/fraction narrowing below.
@@ -194,6 +213,33 @@ MKW_MEMORY_FORCE_INLINE bool TryGetPointerFast(uint32_t address, size_t length, 
 inline uint8_t* GetPointerFast(uint32_t address, size_t length) {
     uint8_t* pointer = nullptr;
     return TryGetPointerFast(address, length, pointer) ? pointer : nullptr;
+}
+
+// The first tier of TryGetPointerFast, which already covers any access of up to 8 bytes.
+// (This and the *Outlined split below: upstream WiiCompiled #458, patchzyy.)
+MKW_MEMORY_FORCE_INLINE bool TryGetPointerCoarse(uint32_t address, uint8_t*& pointer) {
+    const uintptr_t encodedBias = g_fullPageBias[address >> kPageShift];
+    pointer = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+    return encodedBias != 0;
+}
+
+// Host address of a read of up to 8 bytes when TryReadGuestScalar would do it, else null.
+MKW_MEMORY_FORCE_INLINE const uint8_t* CheckedReadableHost(uint32_t address) {
+    const uintptr_t encodedBias = g_fullReadablePageBias[address >> kPageShift];
+    if (encodedBias == 0) [[unlikely]] return nullptr;
+    const auto* const host = reinterpret_cast<const uint8_t*>((encodedBias - 1u) + address);
+    if (host == nullptr) __builtin_unreachable();
+    return host;
+}
+
+// Host address of an 8-byte store when the inline tier of TryWriteGuestScalar would do it, else null.
+MKW_MEMORY_FORCE_INLINE uint8_t* CheckedWritableHost8(uint32_t address) {
+    if ((address & kPageMask) > kPageSize - 8u) [[unlikely]] return nullptr;
+    const uintptr_t encodedBias = g_fullWritablePageBias[address >> kPageShift];
+    if (encodedBias == 0) [[unlikely]] return nullptr;
+    auto* const host = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+    if (host == nullptr) __builtin_unreachable();
+    return host;
 }
 
 MKW_MEMORY_FORCE_INLINE bool TryGetWritablePointerFast(
@@ -521,51 +567,68 @@ inline bool WriteStackScalarFast(uint32_t address, T value) {
     return false;
 }
 
-inline uint8_t ReadStack8(uint32_t address) {
-    uint8_t value = 0;
-    return TryReadMappedScalar(address, value) ? value : Memory::Read8(address);
+template <typename T>
+MKW_MEMORY_FORCE_INLINE T ReadCheckedScalar(uint32_t address) {
+    if constexpr (sizeof(T) == 1) return Memory::Read8(address);
+    else if constexpr (sizeof(T) == 2) return Memory::Read16(address);
+    else if constexpr (sizeof(T) == 4) return Memory::Read32(address);
+    else return Memory::Read64(address);
 }
 
-inline uint16_t ReadStack16(uint32_t address) {
-    uint16_t value = 0;
-    return TryReadMappedScalar(address, value) ? value : Memory::Read16(address);
+template <typename T>
+MKW_MEMORY_FORCE_INLINE void WriteCheckedScalar(uint32_t address, T value) {
+    if constexpr (sizeof(T) == 1) Memory::Write8(address, value);
+    else if constexpr (sizeof(T) == 2) Memory::Write16(address, value);
+    else if constexpr (sizeof(T) == 4) Memory::Write32(address, value);
+    else Memory::Write64(address, value);
 }
 
-inline uint32_t ReadStack32(uint32_t address) {
-    uint32_t value = 0;
-    return TryReadMappedScalar(address, value) ? value : Memory::Read32(address);
+// Both tiers of a stack access and its Memory::* fallback, out of line behind the coarse tier.
+template <typename T>
+MKW_MEMORY_NO_INLINE inline T ReadStackScalarOutlined(uint32_t address) {
+    T value = 0;
+    return TryReadMappedScalar(address, value) ? value : ReadCheckedScalar<T>(address);
 }
 
-inline uint64_t ReadStack64(uint32_t address) {
-    uint64_t value = 0;
-    return TryReadMappedScalar(address, value) ? value : Memory::Read64(address);
+template <typename T>
+MKW_MEMORY_NO_INLINE inline void WriteStackScalarOutlined(uint32_t address, T value) {
+    if (!WriteStackScalarFast(address, value)) WriteCheckedScalar(address, value);
 }
 
-
-
-inline void WriteStack8(uint32_t address, uint8_t value) {
-    if (!WriteStackScalarFast(address, value)) {
-        Memory::Write8(address, value);
-    }
+template <typename T>
+MKW_MEMORY_FORCE_INLINE T ReadStackScalar(uint32_t address) {
+#if MKW_FAST_STACK_ACCESS
+    uint8_t* ptr = nullptr;
+    if (!TryGetPointerCoarse(address, ptr)) [[unlikely]] return ReadStackScalarOutlined<T>(address);
+    T value = 0;
+    std::memcpy(&value, ptr, sizeof(T));
+    return MaybeByteSwap(value);
+#else
+    T value = 0;
+    return TryReadMappedScalar(address, value) ? value : ReadCheckedScalar<T>(address);
+#endif
 }
 
-inline void WriteStack16(uint32_t address, uint16_t value) {
-    if (!WriteStackScalarFast(address, value)) {
-        Memory::Write16(address, value);
-    }
+template <typename T>
+MKW_MEMORY_FORCE_INLINE void WriteStackScalar(uint32_t address, T value) {
+#if MKW_FAST_STACK_ACCESS
+    uint8_t* ptr = nullptr;
+    if (!TryGetPointerCoarse(address, ptr)) [[unlikely]] { WriteStackScalarOutlined(address, value); return; }
+    StoreGuestScalar(ptr, value);
+#else
+    if (!WriteStackScalarFast(address, value)) WriteCheckedScalar(address, value);
+#endif
 }
 
-inline void WriteStack32(uint32_t address, uint32_t value) {
-    if (!WriteStackScalarFast(address, value)) {
-        Memory::Write32(address, value);
-    }
-}
+inline uint8_t ReadStack8(uint32_t address) { return ReadStackScalar<uint8_t>(address); }
+inline uint16_t ReadStack16(uint32_t address) { return ReadStackScalar<uint16_t>(address); }
+inline uint32_t ReadStack32(uint32_t address) { return ReadStackScalar<uint32_t>(address); }
+inline uint64_t ReadStack64(uint32_t address) { return ReadStackScalar<uint64_t>(address); }
 
-inline void WriteStack64(uint32_t address, uint64_t value) {
-    if (!WriteStackScalarFast(address, value)) {
-        Memory::Write64(address, value);
-    }
-}
+inline void WriteStack8(uint32_t address, uint8_t value) { WriteStackScalar(address, value); }
+inline void WriteStack16(uint32_t address, uint16_t value) { WriteStackScalar(address, value); }
+inline void WriteStack32(uint32_t address, uint32_t value) { WriteStackScalar(address, value); }
+inline void WriteStack64(uint32_t address, uint64_t value) { WriteStackScalar(address, value); }
 
 inline void WriteStackFloat32(uint32_t address, double value) {
     const uint32_t bits = ConvertPpcDoubleToSingleBits(value);
@@ -730,11 +793,28 @@ MKW_MEMORY_FORCE_INLINE T FlatLoad(uint32_t address) {
 #endif
 }
 
+// A FlatWriteRam* store on a host without the flat view or the window: an r1-relative stack slot or an
+// address the translator knows as a constant outside MMIO. The end-page test of Memory::Write*, for an
+// unaligned access that starts in a plain 1 MiB page and ends in a code page behind it, is dropped, as in
+// the window build. A store that starts in a page with code, and everything else the coarse table does
+// not answer, still takes Memory::Write* and its guard.
+template <typename T>
+MKW_MEMORY_NO_INLINE inline void StackStoreOutlined(uint32_t address, T value) {
+    WriteCheckedScalar(address, value);
+}
+
+template <typename T>
+MKW_MEMORY_FORCE_INLINE void StackStore(uint32_t address, T value) {
+    const uintptr_t encodedBias = g_fullWritablePageBias[address >> kPageShift];
+    if (encodedBias == 0) [[unlikely]] { StackStoreOutlined(address, value); return; }
+    StoreGuestScalar(reinterpret_cast<uint8_t*>((encodedBias - 1u) + address), value);
+}
+
 template <typename T>
 MKW_MEMORY_FORCE_INLINE void FlatStore(uint32_t address, T value) {
     if constexpr (GuestFlat::kHasWindow) {
-        // Reached by the FlatWriteRam* stores only: stack slots, which are never MMIO and never the
-        // code patches the executable-write guard reports. The small window keeps the table test
+        // Reached by the FlatWriteRam* stores only: stack slots and constant addresses, which are never
+        // MMIO and not the code patches the executable-write guard reports. The small window keeps the table test
         // because a wild stack pointer could otherwise leave the reservation.
         if constexpr (GuestFlat::kWindowCoversMask) StoreGuestScalar(WindowHost(address), value);
         else WindowStore(address, value);
@@ -747,15 +827,11 @@ MKW_MEMORY_FORCE_INLINE void FlatStore(uint32_t address, T value) {
     // protections on the hosts that have one.
     static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8,
                   "FlatStore supports 8/16/32/64-bit scalars");
-    if constexpr (sizeof(T) == 1) {
-        Memory::Write8(address, static_cast<uint8_t>(value));
-    } else if constexpr (sizeof(T) == 2) {
-        Memory::Write16(address, static_cast<uint16_t>(value));
-    } else if constexpr (sizeof(T) == 4) {
-        Memory::Write32(address, static_cast<uint32_t>(value));
-    } else {
-        Memory::Write64(address, static_cast<uint64_t>(value));
-    }
+#if MKW_FAST_STACK_ACCESS
+    StackStore(address, value);
+#else
+    WriteCheckedScalar(address, value);
+#endif
 #else
     const T swapped = MaybeByteSwap(value);
     std::memcpy(MKW_FLAT_GUEST_BASE + address, &swapped, sizeof(T));
