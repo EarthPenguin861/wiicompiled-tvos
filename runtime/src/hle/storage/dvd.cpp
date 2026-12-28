@@ -659,14 +659,20 @@ static fs::path ResolveDvdMappedHostPath(const std::string& dvdPath, const fs::p
 static void BuildAndPublishRuntimeFst() {
     // Preserve real disc offsets where a runtime entry replaces a file from the
     // extracted image. Created Riivolution paths have no physical disc extent;
-    // they are opened by their shared FST/SDK entry number instead.
+    // they are opened by their shared FST/SDK entry number instead. A replacement
+    // larger than the original would overlap the next file's extent, so it gets a
+    // synthetic range below like an added file.
     for (const FstFileEntry& fstFile : g_fstFiles) {
         const auto mapped = g_pathToEntry.find(NormalizePath(fstFile.dvdPath));
         if (mapped == g_pathToEntry.end() || mapped->second < 0 ||
             mapped->second >= static_cast<int32_t>(g_fileEntries.size())) {
             continue;
         }
-        g_fileEntries[mapped->second].discOffsetWords = fstFile.start / 4u;
+        DVDFileEntry& entry = g_fileEntries[mapped->second];
+        if (static_cast<uint64_t>(entry.size) > static_cast<uint64_t>(fstFile.end) - fstFile.start) {
+            continue;
+        }
+        entry.discOffsetWords = fstFile.start / 4u;
     }
 
     // Give runtime-added files unique synthetic disc ranges so reads can find them.
@@ -853,6 +859,30 @@ static bool RegisterRemoteDiscFiles() {
     return true;
 }
 
+// The mods switched on in the server's Mods list replace disc files (also ones this device keeps)
+// or add new ones; the server has already merged them, later mods winning.
+static void RegisterRemoteModFiles() {
+    std::vector<RemoteStore::ModFileEntry> entries;
+    std::string error;
+    if (!RemoteStore::FetchModManifest(DiscGameCodeText(), entries, error)) {
+        RT_LOG(RT_TAG_DVD) << "WARNING: could not get the mod list from the game server (" << error
+                           << "); starting without mods" << std::endl;
+        return;
+    }
+    if (entries.empty()) {
+        return;
+    }
+    size_t replaced = 0;
+    for (const RemoteStore::ModFileEntry& entry : entries) {
+        const std::string dvdPath = "/" + entry.discPath;
+        replaced += DvdEntryExists(dvdPath) ? 1 : 0;
+        RegisterFileEntry(dvdPath, RemoteStore::MakeRemoteModHostPath(entry.source),
+                          static_cast<uint32_t>(entry.size));
+    }
+    RT_LOG(RT_TAG_DVD) << "mods: " << replaced << " disc file(s) replaced, " << (entries.size() - replaced)
+                       << " added" << std::endl;
+}
+
 // 0x8015EA1C -> DVDInit
 extern "C" void DVDInit_8015EA1C()
 {
@@ -894,6 +924,7 @@ extern "C" void DVDInit_8015EA1C()
     // Map "<dvd_root>/files" -> "/"
     ScanDirectory(rootPath / "files", "/");
     if (RegisterRemoteDiscFiles()) {
+        RegisterRemoteModFiles();
         // Bring back saves tvOS deleted with the Caches folder before the game looks for them,
         // and keep the game server's copy current from here on. Without a reachable server the
         // NAND is left to be found on first use, as before.

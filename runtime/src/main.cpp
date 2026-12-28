@@ -65,6 +65,7 @@
 #include "boot_race.h"
 #include "guest_abi/guest_region.h"
 #include "guest_flat_memory.h"
+#include "platform/address_space_probe.h"
 #include "gx_guest_write.h"
 #include "memory.h"
 #include "system_bridge.h"
@@ -1403,6 +1404,7 @@ int RuntimeMain(int argc, char** argv) {
         if (!g_headless && kHostSupportsDiscordPresence && RuntimeConfigFile::DiscordPresenceEnabled()) {
             DiscordPresence::Initialize(RuntimeConfigFile::DiscordClientId(), "Mario Kart Wii");
         }
+        AddressSpaceProbe::Log("startup");
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();
 

@@ -65,6 +65,8 @@ Build
   --parallel N                    Pin translation and build parallelism
   --translated-slp                Enable experimental SLP for translated game code (default: off)
   --thin-lto                      Optimize the game code and runtime across files with ThinLTO (default: off)
+  --guest-window MB               Compact guest memory window: 0 (default, off), 1024 or 514 MiB
+  --disable-fast LIST             For comparisons: fast guest helpers to turn off, e.g. "singles;stack;gx"
   --pgo-generate                  Build that counts which game code runs (profile-guided optimization)
   --pgo-use FILE                  Optimize the game code with a merged .profdata from --pgo-generate
   --cmake PATH --ninja PATH       Override build tools
@@ -82,6 +84,8 @@ profile_path=""; sign_identity=""; no_sign=0; adhoc_sign=0; make_ipa=0; install=
 bundle_data=1
 translated_slp=OFF
 thin_lto=OFF
+guest_window=0
+disable_fast=${MKW_TVOS_DISABLE_FAST:-}
 pgo=""
 force_clean=0; parallel=0; cmake_bin=cmake; ninja_bin=ninja; dotnet_bin=dotnet; translator_bin=""
 setup_version=""
@@ -109,6 +113,8 @@ while (($#)); do
         --parallel) parallel=${2:-}; shift 2 ;;
         --translated-slp) translated_slp=ON; shift ;;
         --thin-lto) thin_lto=ON; shift ;;
+        --guest-window) guest_window=${2:-}; shift 2 ;;
+        --disable-fast) disable_fast=${2:-}; shift 2 ;;
         --pgo-generate) pgo=generate; shift ;;
         --pgo-use) pgo=${2:-}; [[ -f "$pgo" ]] || fail "--pgo-use needs an existing .profdata file"
                    [[ "$pgo" = /* ]] || pgo="$PWD/$pgo"; shift 2 ;;  # the compiler runs in the build dir
@@ -257,6 +263,8 @@ step configure-native 'Configuring the tvOS cross-build'
     -DMKW_TRANSLATED_COMPILE_JOBS="$translated_jobs" \
     -DMKW_TVOS_TRANSLATED_SLP="$translated_slp" \
     -DMKW_TVOS_THIN_LTO="$thin_lto" \
+    -DMKW_TVOS_GUEST_WINDOW_MB="$guest_window" \
+    -DMKW_TVOS_DISABLE_FAST="$disable_fast" \
     -DMKW_TVOS_PGO="$pgo" \
     -DMKW_TVOS_CPU="$cpu" \
     -DMKW_TVOS_BUNDLE_IDENTIFIER="$bundle_id" \
@@ -291,6 +299,12 @@ else
     step bundle 'Assembling WiiCompiled.app without the game data (--no-bundle-data)'
     rsync -a --delete --exclude '/_CodeSignature' --exclude '/embedded.mobileprovision' "$built_app/" "$app/"
     rm -rf "$app/DATA"
+    # Optional Config.seed.toml in the --app-art folder: the game server's address for a first launch
+    # (runtime_config.h EnsureConfigFile), so a small build needs no files copied into it by hand.
+    if [[ -n "$app_art" && -f "$app_art/Config.seed.toml" ]]; then
+        cp "$app_art/Config.seed.toml" "$app/Config.seed.toml"
+        note 'Config.seed.toml (the game server address) is built into the app'
+    fi
     note 'The app reads the game files from Library/Caches/WiiCompiled/DATA in its container; copy them there once (README.md)'
 fi
 rm -rf "$app/_CodeSignature" "$app/embedded.mobileprovision"

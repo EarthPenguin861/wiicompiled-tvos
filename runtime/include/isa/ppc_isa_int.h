@@ -11,7 +11,11 @@
 
 inline uint32_t PpcRotl32Inline(uint32_t value, uint32_t shift)
 {
+#if defined(__clang__)
     return __builtin_rotateleft32(value, shift);
+#else
+    return (value << (shift & 31u)) | (value >> (-shift & 31u));
+#endif
 }
 
 extern "C" uint32_t OSSystemCall();

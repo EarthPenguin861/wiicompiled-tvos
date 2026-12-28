@@ -75,6 +75,33 @@ if(MKW_PLATFORM_TVOS)
     # renderer never uses). Cross-compiled, protobuf also needs a host protoc, so leave it out.
     set(DAWN_BUILD_PROTOBUF OFF CACHE BOOL "" FORCE)
     set(TINT_BUILD_IR_BINARY OFF CACHE BOOL "" FORCE)
+    # Compact guest memory window (include/guest_abi/flat_memory.h): 0 (off), 1024 or 514 MiB of address
+    # space. Translated code then reaches guest RAM without a table lookup. Needs a device that can
+    # reserve that much contiguous address space ([vm-probe] in the log); the app refuses to start
+    # with a clear message where it cannot. Directory-scoped: every file must agree on it.
+    set(MKW_TVOS_GUEST_WINDOW_MB "0" CACHE STRING "Compact guest memory window on tvOS: 0 (off), 1024 or 514")
+    if(NOT MKW_TVOS_GUEST_WINDOW_MB MATCHES "^(0|514|1024)$")
+        message(FATAL_ERROR "MKW_TVOS_GUEST_WINDOW_MB must be 0, 514 or 1024")
+    endif()
+    if(NOT MKW_TVOS_GUEST_WINDOW_MB STREQUAL "0")
+        add_compile_definitions(MKW_GUEST_WINDOW_MB=${MKW_TVOS_GUEST_WINDOW_MB})
+    endif()
+    # For comparisons only: compile the older, slower forms of some hot guest helpers back in. A list of
+    # singles (single-precision rounding, stfs, paired loads and stores), stack (r1-relative accesses)
+    # and gx (register guard around GX setters), e.g. "singles;gx"; the environment variable of the same
+    # name sets the default. See include/isa/ppc_isa_config.h and include/guest_abi/native_cpu_calls.inc.
+    set(MKW_TVOS_DISABLE_FAST "$ENV{MKW_TVOS_DISABLE_FAST}" CACHE STRING "Fast guest helpers to turn off: singles;stack;gx")
+    foreach(_name IN LISTS MKW_TVOS_DISABLE_FAST)
+        if(_name STREQUAL "singles")
+            add_compile_definitions(MKW_FAST_SINGLES=0)
+        elseif(_name STREQUAL "stack")
+            add_compile_definitions(MKW_FAST_STACK_ACCESS=0)
+        elseif(_name STREQUAL "gx")
+            add_compile_definitions(MKW_PURE_GX_NATIVES=0)
+        else()
+            message(FATAL_ERROR "MKW_TVOS_DISABLE_FAST: unknown name ${_name}")
+        endif()
+    endforeach()
     # aurora's thread layer uses std::jthread/std::stop_token. The libc++ in Xcode 16 still
     # ships them as experimental, so expose them; both are header-only over the libc++
     # synchronization primitives tvOS has had since 14. Directory-scoped and set before
@@ -112,6 +139,7 @@ if(MKW_PLATFORM_TESTS_ONLY)
     endif()
     add_compile_definitions(NOMINMAX)
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/PlatformTests.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/GuestWindowTests.cmake")
     return()
 endif()
 
@@ -255,6 +283,9 @@ set(MKW_PPC_SEMANTIC_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/ppc_quantized.cpp"
     # Natives that must round exactly like the translated paired-single code they replace.
     "${CMAKE_CURRENT_LIST_DIR}/src/hle/math_natives.cpp")
+# The phone remote's parsers use short file-local helper names (Lower, Trim, Json...); keep them out of the unity batches.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/phone_remote.cpp" "${CMAKE_CURRENT_LIST_DIR}/src/qr_code.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 set_source_files_properties(${MKW_PPC_SEMANTIC_RUNTIME_SOURCES} PROPERTIES
     SKIP_UNITY_BUILD_INCLUSION ON
     SKIP_PRECOMPILE_HEADERS ON
@@ -438,6 +469,7 @@ list(REMOVE_ITEM SOURCES ${MKW_BASE_PRODUCT_SOURCE} ${MKW_RETRO_REWIND_PRODUCT_S
 # build whose binaries only run on an Apple TV, so it has none to offer.
 if(NOT MKW_PLATFORM_TVOS)
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/PlatformTests.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/GuestWindowTests.cmake")
 endif()
 
 set(MKW_RUNTIME_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}")

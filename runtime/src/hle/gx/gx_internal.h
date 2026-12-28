@@ -78,8 +78,12 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
 extern std::atomic_bool g_auroraFrameActive;
 extern std::atomic_bool g_auroraFrameHadWork;
 
+// Stores only on a change: this runs for every draw, and the flag is read by the other thread.
+// (Upstream WiiCompiled #462, patchzyy.)
 inline void GXMarkFrameWork() {
-    g_auroraFrameHadWork.store(true, std::memory_order_release);
+    if (!g_auroraFrameHadWork.load(std::memory_order_relaxed)) {
+        g_auroraFrameHadWork.store(true, std::memory_order_release);
+    }
 }
 
 // --- Global State ---
@@ -302,7 +306,14 @@ void EndDisplayListRecording();
 void WriteDisplayListData(uint32_t val, uint32_t sizeBytes);
 void BeginNextAuroraFrameWithRetry(std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
 void EnsureAuroraFrameActive();
-void EnsureAuroraFrameForFifo();
+void BeginAuroraFrameForFifo();
+// Game thread, for every recorded FIFO write. Only this thread begins and ends frames while it
+// records, so its own last store is all the check needs. (Upstream WiiCompiled #462, patchzyy.)
+inline void EnsureAuroraFrameForFifo() {
+    if (!g_auroraFrameActive.load(std::memory_order_relaxed)) [[unlikely]] {
+        BeginAuroraFrameForFifo();
+    }
+}
 // Array base/stride as last set through GXSetArray on the game thread.
 bool ApiVtxArray(uint32_t attr, uint32_t& base, uint32_t& stride);
 

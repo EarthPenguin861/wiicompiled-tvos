@@ -141,6 +141,9 @@ void ClearPageTable() {
         MemoryInline::g_sparseWritablePageTables[i] = nullptr;
         SparseWritablePageTableStorage()[i].reset();
     }
+    if constexpr (GuestFlat::kHasWindow) {
+        std::memset(GuestFlat::g_windowPlainPages, 0, sizeof(GuestFlat::g_windowPlainPages));
+    }
 }
 
 } // namespace
@@ -149,6 +152,12 @@ uint64_t Memory::RegisterDeferredRead(uint32_t addr, size_t length,
                                       DeferredReadCallback callback, void* user) {
     if (length == 0 || callback == nullptr ||
         static_cast<uint64_t>(addr) + length > (uint64_t{1} << 32)) {
+        return 0;
+    }
+    if constexpr (GuestFlat::kHasWindow) {
+        // Loads through the compact window consult no table, so a deferred read could not intercept
+        // them. Nothing in the runtime registers one; refuse instead of serving stale bytes.
+        RT_LOG(RT_TAG_MEMORY) << "deferred reads are not supported with the guest memory window" << std::endl;
         return 0;
     }
 
@@ -267,7 +276,29 @@ void BuildPageTable() {
     }
 }
 
+// Compact window: a 4 KiB page takes direct stores when it and the next page belong to the same
+// region and neither holds executable bytes, so a store (or a resolved range of up to 4 KiB) that
+// starts in it is entirely plain RAM. The page before an executable range and the last page of a
+// region therefore use the checked path, which decides exactly.
+void RefreshWindowPlainPages() {
+    static_assert(GuestFlat::kWindowPageShift == RecompMod::kExecutableWriteGuardPageShift);
+    const auto executable = [](uint32_t page) {
+        return RecompMod::g_executableWriteGuardPages[page].load(std::memory_order_relaxed) != 0;
+    };
+    for (const auto& region : Regions()) {
+        const uint64_t base = region.config.baseAddress;
+        const uint32_t first = static_cast<uint32_t>(base >> GuestFlat::kWindowPageShift);
+        const uint32_t end =
+            static_cast<uint32_t>((base + region.storageSize) >> GuestFlat::kWindowPageShift);
+        for (uint32_t page = first; page < end; ++page) {
+            const uint8_t plain = page + 1 < end && !executable(page) && !executable(page + 1) ? 1 : 0;
+            __atomic_store_n(&GuestFlat::g_windowPlainPages[page], plain, __ATOMIC_RELAXED);
+        }
+    }
+}
+
 void RefreshFastPathTables() {
+    if constexpr (GuestFlat::kHasWindow) RefreshWindowPlainPages();
     auto& sparseStorage = SparseWritablePageTableStorage();
     for (uint32_t page = 0; page < MemoryInline::kPageCount; ++page) {
         const uintptr_t bias = MemoryInline::g_fullPageBias[page];
