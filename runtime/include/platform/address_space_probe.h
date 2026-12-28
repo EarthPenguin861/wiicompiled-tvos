@@ -37,14 +37,11 @@ struct GapStats {
 };
 
 #if MKW_HOST_TVOS
-// Walks the address space and tries both window sizes, releasing them at once. A few milliseconds.
+// Walks the address space and tries both window sizes, releasing them at once. About 16 ms at
+// startup on the Apple TV HD, but 800 ms during a race: only call it before the game runs.
 void Log(const char* when);
-
-// Once per run: logs from a background thread 20 seconds after the first race was set up.
-void LogDuringFirstRace();
 #else
 inline void Log(const char*) {}
-inline void LogDuringFirstRace() {}
 #endif
 
 } // namespace AddressSpaceProbe

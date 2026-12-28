@@ -12,7 +12,6 @@
 #include <cinttypes>
 #include <chrono>
 #include <cstdio>
-#include <thread>
 
 namespace AddressSpaceProbe {
 namespace {
@@ -71,16 +70,6 @@ void Log(const char* when) {
                  small == 0 ? "yes" : "NO", small, full == 0 ? "yes" : "NO", full,
                  static_cast<double>(info.phys_footprint) / kMiB, ms);
     std::fflush(stderr);
-}
-
-void LogDuringFirstRace() {
-    static bool done = false;  // game thread only
-    if (done) return;
-    done = true;
-    std::thread([] {
-        std::this_thread::sleep_for(std::chrono::seconds(20));  // past the intro, everything loaded
-        Log("race");
-    }).detach();
 }
 
 } // namespace AddressSpaceProbe
